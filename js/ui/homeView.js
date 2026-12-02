@@ -34,6 +34,8 @@ import { openUnlockModal, openManageLockModal } from "./lockModal.js";
 let openMenuKey = null;
 let fabOpen = false;
 let onOpenNoteCallback = null;
+let onNavigateFolderCallback = null;
+let onToggleTrashCallback = null;
 
 function escapeHtml(str = "") {
   return str
@@ -197,7 +199,6 @@ function openConfirmModal({ title, message, confirmText = "Delete", onConfirm })
   });
 }
 
-// Ensures any blocking lock on an item (or its parent folder) is unlocked before running callback
 function runWithUnlockCheck(item, type, callback) {
   const blocker = getBlockingLock(item, type === "folder");
   if (!blocker) {
@@ -209,6 +210,29 @@ function runWithUnlockCheck(item, type, callback) {
     type: blocker.type,
     onUnlocked: () => runWithUnlockCheck(item, type, callback)
   });
+}
+
+function goToFolder(folderId) {
+  if (onNavigateFolderCallback) {
+    onNavigateFolderCallback(folderId);
+  } else {
+    setCurrentFolder(folderId);
+  }
+}
+
+function triggerTrashToggle() {
+  if (onToggleTrashCallback) {
+    onToggleTrashCallback();
+  } else {
+    setTrashMode(!store.showTrash);
+  }
+}
+
+export function closeHomeMenus() {
+  if (!openMenuKey && !fabOpen) return;
+  openMenuKey = null;
+  fabOpen = false;
+  renderWorkspace();
 }
 
 function renderCardHtml(item, type, isTrashView) {
@@ -349,7 +373,6 @@ function renderWorkspace() {
       if (isEffectivelyTrashed(n, false)) return false;
       const titleMatch = n.title.toLowerCase().includes(query);
       if (titleMatch) return true;
-      // Don't leak locked note body text via search
       if (getBlockingLock(n, false)) return false;
       return (n.plainText || "").toLowerCase().includes(query);
     });
@@ -524,7 +547,6 @@ async function handleAction(action, type, id) {
     return;
   }
 
-  // Protected actions check lock first
   const execute = async () => {
     if (type === "folder") {
       if (action === "pin") {
@@ -592,11 +614,36 @@ async function handleAction(action, type, id) {
   runWithUnlockCheck(item, type, execute);
 }
 
-export function initHomeView({ onOpenNote }) {
+export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
   onOpenNoteCallback = onOpenNote;
-  const container = document.getElementById("home-view");
+  onNavigateFolderCallback = onNavigateFolder;
+  onToggleTrashCallback = onToggleTrash;
 
+  const container = document.getElementById("home-view");
   subscribe(renderWorkspace);
+
+  // Close open 3-dots popup or FAB menu when clicking anywhere outside them (body, topbar, margins)
+  document.addEventListener("click", (e) => {
+    if (!openMenuKey && !fabOpen) return;
+    if (
+      e.target.closest(".card-dropdown") ||
+      e.target.closest("[data-menu-toggle]") ||
+      e.target.closest(".fab-wrapper")
+    ) {
+      return;
+    }
+    closeHomeMenus();
+  });
+
+  // Escape key closes open popups or modals on laptop
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    closeHomeMenus();
+    const modalRoot = document.getElementById("modal-root");
+    if (modalRoot && modalRoot.innerHTML !== "") {
+      modalRoot.innerHTML = "";
+    }
+  });
 
   container.addEventListener("input", (e) => {
     if (e.target.id === "workspace-search-input") {
@@ -608,36 +655,44 @@ export function initHomeView({ onOpenNote }) {
     const target = e.target;
 
     if (target.closest("#toggle-view-btn")) {
+      openMenuKey = null;
+      fabOpen = false;
       setViewMode(store.viewMode === "grid" ? "list" : "grid");
       return;
     }
 
     if (target.closest("#toggle-trash-btn")) {
-      fabOpen = false;
       openMenuKey = null;
-      setTrashMode(!store.showTrash);
+      fabOpen = false;
+      triggerTrashToggle();
       return;
     }
 
     const navBtn = target.closest("[data-nav-folder]");
     if (navBtn) {
       openMenuKey = null;
-      setCurrentFolder(navBtn.dataset.navFolder || null);
+      fabOpen = false;
+      goToFolder(navBtn.dataset.navFolder || null);
       return;
     }
+
     if (target.closest("[data-go-home]")) {
-      setTrashMode(false);
-      setCurrentFolder(null);
+      openMenuKey = null;
+      fabOpen = false;
+      goToFolder(null);
       return;
     }
 
     if (target.closest("#fab-toggle-btn")) {
+      e.stopPropagation();
       fabOpen = !fabOpen;
       openMenuKey = null;
       renderWorkspace();
       return;
     }
+
     if (target.closest("#fab-new-folder")) {
+      e.stopPropagation();
       fabOpen = false;
       renderWorkspace();
       openInputModal({
@@ -649,7 +704,9 @@ export function initHomeView({ onOpenNote }) {
       });
       return;
     }
+
     if (target.closest("#fab-new-note")) {
+      e.stopPropagation();
       fabOpen = false;
       renderWorkspace();
       openInputModal({
@@ -685,14 +742,24 @@ export function initHomeView({ onOpenNote }) {
       return;
     }
 
+    if (target.closest(".card-dropdown")) {
+      e.stopPropagation();
+      return;
+    }
+
+    // If a popup menu is open, clicking any card or area closes it first instead of opening the item
+    if (openMenuKey || fabOpen) {
+      closeHomeMenus();
+      return;
+    }
+
     const card = target.closest("[data-open-type]");
     if (card && !store.showTrash) {
-      openMenuKey = null;
       const { openType, openId } = card.dataset;
       if (openType === "folder") {
         const folder = store.folders.find((f) => f.id === openId);
         if (folder) {
-          runWithUnlockCheck(folder, "folder", () => setCurrentFolder(openId));
+          runWithUnlockCheck(folder, "folder", () => goToFolder(openId));
         }
       } else if (openType === "note") {
         const note = store.notes.find((n) => n.id === openId);
@@ -700,13 +767,6 @@ export function initHomeView({ onOpenNote }) {
           runWithUnlockCheck(note, "note", () => onOpenNoteCallback(note));
         }
       }
-      return;
-    }
-
-    if (openMenuKey || fabOpen) {
-      openMenuKey = null;
-      fabOpen = false;
-      renderWorkspace();
     }
   });
 }

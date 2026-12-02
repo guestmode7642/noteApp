@@ -608,7 +608,7 @@ export function openNoteInEditor(noteOrStub) {
   renderEditorShell(liveNote);
 }
 
-export async function closeEditor() {
+export async function closeEditor({ notify = true } = {}) {
   if (isDirty && currentNoteId) {
     await persistNoteNow();
   }
@@ -616,5 +616,5 @@ export async function closeEditor() {
   isEditMode = false;
   const container = document.getElementById("editor-view");
   if (container) container.innerHTML = "";
-  if (onCloseCallback) onCloseCallback();
+  if (notify && onCloseCallback) onCloseCallback();
 }
