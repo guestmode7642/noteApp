@@ -125,6 +125,7 @@ function tryRestoreInitialRoute() {
   loadingScreen.classList.add("hidden");
   authView.classList.add("hidden");
   appView.classList.remove("hidden");
+  syncTopbarHeight();
 
   const depth = history.state?.depth ?? 0;
 
@@ -294,6 +295,22 @@ function updateNetworkBadge() {
     syncBadge.className = "sync-badge offline";
   }
 }
+
+function syncTopbarHeight() {
+  const topbar = document.querySelector(".topbar");
+  if (!topbar) return;
+  const h = topbar.getBoundingClientRect().height;
+  if (h > 0) {
+    document.documentElement.style.setProperty("--topbar-height", `${h}px`);
+  }
+}
+
+const topbarEl = document.querySelector(".topbar");
+if (topbarEl && typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+}
+window.addEventListener("resize", syncTopbarHeight);
+syncTopbarHeight();
 
 window.addEventListener("online", updateNetworkBadge);
 window.addEventListener("offline", updateNetworkBadge);
