@@ -104,6 +104,15 @@
   border-color: var(--primary-border);
 }
 
+.tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.tool-btn:disabled:hover {
+  background: transparent;
+}
+
 /* Colour & Highlight Pickers */
 .picker-wrap {
   position: relative;

@@ -25,6 +25,7 @@ const HIGHLIGHT_COLORS = [
 ];
 
 const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "LI", "BLOCKQUOTE"]);
+const MAX_HISTORY = 100;
 
 let currentNoteId = null;
 let isEditMode = false;
@@ -33,6 +34,13 @@ let isDirty = false;
 let savedRange = null;
 let activePopover = null; // "text" | "highlight" | null
 let onCloseCallback = null;
+
+// Custom Undo / Redo history per open note
+let undoStack = [];
+let redoStack = [];
+let historyTimer = null;
+let isApplyingHistory = false;
+let hasUnsnapshottedEdit = false;
 
 // Sticky inline formatting for the currently open note
 let activeFormat = {
@@ -164,6 +172,253 @@ function extractPlainText(bodyEl) {
     .replace(/\u200B/g, "")
     .replace(/\n{2,}/g, "\n")
     .trim();
+}
+
+/* ---------- Custom Undo / Redo History ---------- */
+
+function getCleanBodyHtml(bodyEl) {
+  const clone = bodyEl.cloneNode(true);
+  stripZeroWidthNodes(clone);
+  return clone.innerHTML;
+}
+
+function getCaretCharacterOffset(bodyEl) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !bodyEl.contains(sel.anchorNode)) {
+    return null;
+  }
+
+  const range = sel.getRangeAt(0);
+  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.parentElement?.closest(".explanation-header")) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+
+  let offset = 0;
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node === range.startContainer) {
+      offset += node.nodeValue.slice(0, range.startOffset).replace(/\u200B/g, "").length;
+      return offset;
+    }
+    offset += node.nodeValue.replace(/\u200B/g, "").length;
+  }
+
+  const pre = document.createRange();
+  pre.selectNodeContents(bodyEl);
+  pre.setEnd(range.startContainer, range.startOffset);
+  const frag = pre.cloneContents();
+  frag.querySelectorAll?.(".explanation-header").forEach((el) => el.remove());
+  return (frag.textContent || "").replace(/\u200B/g, "").length;
+}
+
+function setCaretCharacterOffset(bodyEl, targetOffset) {
+  if (targetOffset === null || targetOffset === undefined) {
+    placeCaretInside(bodyEl, true);
+    return;
+  }
+
+  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.parentElement?.closest(".explanation-header")) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+
+  let remaining = targetOffset;
+  let node;
+  let lastNode = null;
+  while ((node = walker.nextNode())) {
+    lastNode = node;
+    const len = node.nodeValue.length;
+    if (remaining <= len) {
+      const r = document.createRange();
+      const sel = window.getSelection();
+      r.setStart(node, Math.max(0, remaining));
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+    remaining -= len;
+  }
+
+  if (lastNode) {
+    const r = document.createRange();
+    const sel = window.getSelection();
+    r.setStart(lastNode, lastNode.nodeValue.length);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  } else {
+    placeCaretInside(bodyEl, true);
+  }
+}
+
+function updateHistoryButtons() {
+  const undoBtn = document.getElementById("editor-undo-btn");
+  const redoBtn = document.getElementById("editor-redo-btn");
+  if (undoBtn) {
+    undoBtn.disabled = undoStack.length <= 1 && !hasUnsnapshottedEdit;
+  }
+  if (redoBtn) {
+    redoBtn.disabled = redoStack.length === 0;
+  }
+}
+
+function clearHistory() {
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+  undoStack = [];
+  redoStack = [];
+  hasUnsnapshottedEdit = false;
+  updateHistoryButtons();
+}
+
+function resetHistory(bodyEl) {
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+  undoStack = bodyEl
+    ? [{ html: getCleanBodyHtml(bodyEl), caret: getCaretCharacterOffset(bodyEl) }]
+    : [];
+  redoStack = [];
+  hasUnsnapshottedEdit = false;
+  updateHistoryButtons();
+}
+
+function pushHistorySnapshot(bodyEl) {
+  if (isApplyingHistory || !bodyEl) return;
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+
+  const html = getCleanBodyHtml(bodyEl);
+  const caret = getCaretCharacterOffset(bodyEl);
+  const top = undoStack[undoStack.length - 1];
+
+  hasUnsnapshottedEdit = false;
+
+  if (top && top.html === html) {
+    top.caret = caret;
+    updateHistoryButtons();
+    return;
+  }
+
+  undoStack.push({ html, caret });
+  if (undoStack.length > MAX_HISTORY) {
+    undoStack.shift();
+  }
+  redoStack = [];
+  updateHistoryButtons();
+}
+
+function scheduleHistorySnapshot(bodyEl) {
+  if (isApplyingHistory || !bodyEl) return;
+  hasUnsnapshottedEdit = true;
+  if (redoStack.length > 0) {
+    redoStack = [];
+  }
+  updateHistoryButtons();
+  if (historyTimer) clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => {
+    pushHistorySnapshot(bodyEl);
+  }, 450);
+}
+
+function restoreHistorySnapshot(bodyEl, snap) {
+  isApplyingHistory = true;
+  try {
+    bodyEl.innerHTML = snap.html;
+    syncCheckboxesFromAttributes(bodyEl);
+    bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
+      expBody.setAttribute("contenteditable", String(isEditMode));
+    });
+    bodyEl.focus();
+    setCaretCharacterOffset(bodyEl, snap.caret);
+  } finally {
+    isApplyingHistory = false;
+  }
+
+  hasUnsnapshottedEdit = false;
+  updateHistoryButtons();
+  updateToolbarIndicators();
+  scheduleSave();
+}
+
+function performUndo() {
+  const bodyEl = document.getElementById("editor-body");
+  if (!bodyEl || !isEditMode || undoStack.length === 0) return;
+
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+
+  const currentHtml = getCleanBodyHtml(bodyEl);
+  const currentCaret = getCaretCharacterOffset(bodyEl);
+  const top = undoStack[undoStack.length - 1];
+
+  // If user typed recently before the debounce timer committed it, undo back to the last snapshot
+  if (currentHtml !== top.html) {
+    redoStack.push({ html: currentHtml, caret: currentCaret });
+    restoreHistorySnapshot(bodyEl, top);
+    return;
+  }
+
+  if (undoStack.length <= 1) {
+    hasUnsnapshottedEdit = false;
+    updateHistoryButtons();
+    return;
+  }
+
+  const popped = undoStack.pop();
+  redoStack.push({ html: popped.html, caret: currentCaret ?? popped.caret });
+  const target = undoStack[undoStack.length - 1];
+  restoreHistorySnapshot(bodyEl, target);
+}
+
+function performRedo() {
+  const bodyEl = document.getElementById("editor-body");
+  if (!bodyEl || !isEditMode || redoStack.length === 0) return;
+
+  if (historyTimer) {
+    clearTimeout(historyTimer);
+    historyTimer = null;
+  }
+
+  const next = redoStack.pop();
+  undoStack.push(next);
+  if (undoStack.length > MAX_HISTORY) {
+    undoStack.shift();
+  }
+  restoreHistorySnapshot(bodyEl, next);
+}
+
+/* ---------- Caret & Formatting Helpers ---------- */
+
+function isCaretAtStartOf(range, el) {
+  const pre = document.createRange();
+  pre.selectNodeContents(el);
+  pre.setEnd(range.startContainer, range.startOffset);
+  return pre.toString().replace(/\u200B/g, "").length === 0;
+}
+
+function isCaretAtEndOf(range, el) {
+  const post = document.createRange();
+  post.selectNodeContents(el);
+  post.setStart(range.endContainer, range.endOffset);
+  return post.toString().replace(/\u200B/g, "").length === 0;
 }
 
 function isBlockBoundary(el, bodyEl) {
@@ -310,7 +565,6 @@ function ensureCaretMatchesActiveFormat(bodyEl) {
     sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
   if (!anchorEl || anchorEl.closest(".explanation-header")) return;
 
-  // Reuse an empty formatting anchor span if the caret is already inside one
   const emptyAnchor = anchorEl.closest(".nv-fmt");
   if (
     emptyAnchor &&
@@ -400,13 +654,11 @@ function updateToolbarIndicators() {
   const bodyEl = document.getElementById("editor-body");
   if (!toolbar || !bodyEl) return;
 
-  // Inline toggle indicators (sticky per note)
   ["bold", "italic", "underline", "strikeThrough"].forEach((cmd) => {
     const btn = toolbar.querySelector(`[data-cmd="${cmd}"]`);
     if (btn) btn.classList.toggle("active", Boolean(activeFormat[cmd]));
   });
 
-  // Text colour button & bar indicator
   const textBtn = document.getElementById("open-text-color-btn");
   const textInd = document.getElementById("text-color-indicator");
   const hasTextColor = Boolean(activeFormat.foreColor);
@@ -420,7 +672,6 @@ function updateToolbarIndicators() {
     swatch.classList.toggle("selected", selected);
   });
 
-  // Highlight button & badge indicator
   const hlBtn = document.getElementById("open-highlight-btn");
   const hlInd = document.getElementById("highlight-indicator");
   const hasHl = Boolean(activeFormat.hiliteColor);
@@ -436,7 +687,6 @@ function updateToolbarIndicators() {
     swatch.classList.toggle("selected", selected);
   });
 
-  // Block format (H1 / H2 / P) & List indicators based on cursor position
   const sel = window.getSelection();
   let blockTag = "P";
   let inUl = false;
@@ -470,10 +720,12 @@ function toggleInlineFormat(cmd) {
     sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
 
   if (hasSelection) {
+    pushHistorySnapshot(bodyEl);
     const nextState = !document.queryCommandState(cmd);
     activeFormat[cmd] = nextState;
     document.execCommand("styleWithCSS", false, true);
     document.execCommand(cmd, false, null);
+    pushHistorySnapshot(bodyEl);
   } else {
     activeFormat[cmd] = !activeFormat[cmd];
     ensureCaretMatchesActiveFormat(bodyEl);
@@ -522,6 +774,7 @@ function insertChecklistAtCursor() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
+  pushHistorySnapshot(body);
   restoreSelection();
   const sel = window.getSelection();
   const row = createChecklistNode("", false);
@@ -542,13 +795,15 @@ function insertChecklistAtCursor() {
   }
 
   placeCaretInside(row.querySelector(".checklist-text"), false);
+  pushHistorySnapshot(body);
   scheduleSave();
 }
 
 function insertDividerAtCursor() {
   const body = document.getElementById("editor-body");
-  if (!body) return;
+  if (!body || !isEditMode) return;
 
+  pushHistorySnapshot(body);
   restoreSelection();
   const sel = window.getSelection();
   const hr = document.createElement("hr");
@@ -571,6 +826,7 @@ function insertDividerAtCursor() {
   }
 
   placeCaretInside(nextLine, false);
+  pushHistorySnapshot(body);
   scheduleSave();
 }
 
@@ -629,6 +885,7 @@ function insertExplanationAtCursor() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
+  pushHistorySnapshot(body);
   restoreSelection();
   const sel = window.getSelection();
   const block = createExplanationNode("", false);
@@ -643,6 +900,7 @@ function insertExplanationAtCursor() {
     if (existingExp && existingExp.parentNode === body) {
       existingExp.after(block, nextLine);
       placeCaretInside(block.querySelector(".explanation-body"), false);
+      pushHistorySnapshot(body);
       scheduleSave();
       return;
     }
@@ -667,6 +925,7 @@ function insertExplanationAtCursor() {
       }
 
       placeCaretInside(block.querySelector(".explanation-body"), false);
+      pushHistorySnapshot(body);
       scheduleSave();
       return;
     }
@@ -696,6 +955,7 @@ function insertExplanationAtCursor() {
   }
 
   placeCaretInside(block.querySelector(".explanation-body"), false);
+  pushHistorySnapshot(body);
   scheduleSave();
 }
 
@@ -795,6 +1055,9 @@ function applyEditModeUI(focusBody = false) {
     bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
       expBody.setAttribute("contenteditable", "true");
     });
+    if (undoStack.length === 0) {
+      resetHistory(bodyEl);
+    }
   }
 
   if (isEditMode) {
@@ -804,6 +1067,7 @@ function applyEditModeUI(focusBody = false) {
       bodyEl.focus();
       placeCaretInside(bodyEl, true);
     }
+    updateHistoryButtons();
     updateToolbarIndicators();
   } else {
     modeBtn.textContent = "✏️ Edit";
@@ -864,6 +1128,11 @@ function renderEditorShell(note) {
       />
 
       <div class="editor-toolbar ${isEditMode ? "" : "hidden"}" id="editor-toolbar">
+        <div class="toolbar-group">
+          <button type="button" class="tool-btn" id="editor-undo-btn" title="Undo (Ctrl+Z)" disabled>↶</button>
+          <button type="button" class="tool-btn" id="editor-redo-btn" title="Redo (Ctrl+Y)" disabled>↷</button>
+        </div>
+
         <div class="toolbar-group">
           <button type="button" class="tool-btn" data-cmd="formatBlock" data-val="H1" title="Heading 1">H1</button>
           <button type="button" class="tool-btn" data-cmd="formatBlock" data-val="H2" title="Heading 2">H2</button>
@@ -945,6 +1214,7 @@ function renderEditorShell(note) {
   const bodyEl = document.getElementById("editor-body");
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
+  resetHistory(bodyEl);
   attachEditorEvents();
   applyEditModeUI(isEditMode);
   updateToolbarIndicators();
@@ -960,7 +1230,7 @@ function attachEditorEvents() {
   });
 
   bodyEl.addEventListener("input", (e) => {
-    if (!isEditMode) return;
+    if (!isEditMode || isApplyingHistory) return;
     if (!e.isComposing) {
       const sel = window.getSelection();
       if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
@@ -979,10 +1249,10 @@ function attachEditorEvents() {
         }
       }
     }
+    scheduleHistorySnapshot(bodyEl);
     scheduleSave();
   });
 
-  // Apply sticky formatting right before mobile IME typing begins
   bodyEl.addEventListener("compositionstart", () => {
     if (isEditMode && hasAnyActiveFormat()) {
       ensureCaretMatchesActiveFormat(bodyEl);
@@ -997,12 +1267,14 @@ function attachEditorEvents() {
   bodyEl.addEventListener("change", (e) => {
     if (!e.target.classList.contains("checklist-box")) return;
     const box = e.target;
+    if (isEditMode) pushHistorySnapshot(bodyEl);
     if (box.checked) {
       box.setAttribute("checked", "");
     } else {
       box.removeAttribute("checked");
     }
     box.closest(".checklist-item")?.classList.toggle("checked", box.checked);
+    if (isEditMode) pushHistorySnapshot(bodyEl);
     persistNoteNow();
   });
 
@@ -1040,6 +1312,85 @@ function attachEditorEvents() {
       }
     }
 
+    // Protect explanation blocks from accidental Backspace (below) or Delete (above)
+    if ((e.key === "Backspace" || e.key === "Delete") && sel.isCollapsed) {
+      const range = sel.getRangeAt(0);
+      const insideExp =
+        (range.startContainer.nodeType === 3
+          ? range.startContainer.parentElement
+          : range.startContainer
+        )?.closest(".explanation-block");
+
+      if (!insideExp) {
+        if (range.startContainer === bodyEl) {
+          const adj =
+            e.key === "Backspace"
+              ? bodyEl.childNodes[range.startOffset - 1]
+              : bodyEl.childNodes[range.startOffset];
+          if (adj?.nodeType === 1 && adj.classList.contains("explanation-block")) {
+            e.preventDefault();
+            return;
+          }
+        } else {
+          let directChild = range.startContainer;
+          while (directChild && directChild.parentNode !== bodyEl) {
+            directChild = directChild.parentNode;
+          }
+
+          if (directChild && directChild.parentNode === bodyEl) {
+            if (e.key === "Backspace" && isCaretAtStartOf(range, directChild)) {
+              const prev = directChild.previousElementSibling;
+              if (prev?.classList.contains("explanation-block")) {
+                e.preventDefault();
+                const isDirectEmpty =
+                  directChild.nodeType === 1 &&
+                  !directChild.classList.contains("checklist-item") &&
+                  directChild.tagName !== "HR" &&
+                  directChild.textContent.replace(/\u200B/g, "").trim() === "";
+
+                // If it's an extra blank line with more content below, remove only the blank line
+                if (isDirectEmpty && directChild.nextElementSibling) {
+                  pushHistorySnapshot(bodyEl);
+                  const nextSibling = directChild.nextElementSibling;
+                  directChild.remove();
+                  const prevExpBody = prev.querySelector(".explanation-body");
+                  if (prevExpBody && !prev.classList.contains("is-collapsed")) {
+                    placeCaretInside(prevExpBody, true);
+                  } else if (
+                    prev.previousElementSibling &&
+                    !prev.previousElementSibling.classList.contains("explanation-block") &&
+                    prev.previousElementSibling.tagName !== "HR"
+                  ) {
+                    const target = prev.previousElementSibling.classList.contains("checklist-item")
+                      ? prev.previousElementSibling.querySelector(".checklist-text")
+                      : prev.previousElementSibling;
+                    placeCaretInside(target, true);
+                  } else if (
+                    nextSibling &&
+                    !nextSibling.classList.contains("explanation-block") &&
+                    nextSibling.tagName !== "HR"
+                  ) {
+                    placeCaretInside(nextSibling, false);
+                  }
+                  pushHistorySnapshot(bodyEl);
+                  scheduleSave();
+                }
+                return;
+              }
+            }
+
+            if (e.key === "Delete" && isCaretAtEndOf(range, directChild)) {
+              const next = directChild.nextElementSibling;
+              if (next?.classList.contains("explanation-block")) {
+                e.preventDefault();
+                return;
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Apply sticky formatting right before inserting printable characters
     if (
       !e.ctrlKey &&
@@ -1059,6 +1410,7 @@ function attachEditorEvents() {
       const expBlock = expBody.closest(".explanation-block");
       if (e.key === "Backspace" && expBody.textContent.replace(/\u200B/g, "").trim() === "") {
         e.preventDefault();
+        pushHistorySnapshot(bodyEl);
         const prev = expBlock?.previousElementSibling;
         expBlock?.remove();
         if (prev) {
@@ -1066,11 +1418,13 @@ function attachEditorEvents() {
         } else {
           placeCaretInside(bodyEl, false);
         }
+        pushHistorySnapshot(bodyEl);
         scheduleSave();
         return;
       }
 
       if (e.key === "Enter") {
+        pushHistorySnapshot(bodyEl);
         let line = el;
         while (line && line.parentElement !== expBody) {
           line = line.parentElement;
@@ -1094,6 +1448,7 @@ function attachEditorEvents() {
           if (hasAnyActiveFormat()) {
             requestAnimationFrame(() => ensureCaretMatchesActiveFormat(bodyEl));
           }
+          pushHistorySnapshot(bodyEl);
           scheduleSave();
           return;
         }
@@ -1110,6 +1465,7 @@ function attachEditorEvents() {
 
       if (e.key === "Enter") {
         e.preventDefault();
+        pushHistorySnapshot(bodyEl);
         if (!textEl || textEl.textContent.replace(/\u200B/g, "").trim() === "") {
           const normalLine = document.createElement("div");
           normalLine.innerHTML = "<br>";
@@ -1123,6 +1479,7 @@ function attachEditorEvents() {
         if (hasAnyActiveFormat()) {
           requestAnimationFrame(() => ensureCaretMatchesActiveFormat(bodyEl));
         }
+        pushHistorySnapshot(bodyEl);
         scheduleSave();
       } else if (
         e.key === "Backspace" &&
@@ -1130,6 +1487,7 @@ function attachEditorEvents() {
         textEl.textContent.replace(/\u200B/g, "").trim() === ""
       ) {
         e.preventDefault();
+        pushHistorySnapshot(bodyEl);
         const prev = checklistRow.previousElementSibling;
         const normalLine = document.createElement("div");
         normalLine.innerHTML = "<br>";
@@ -1140,32 +1498,50 @@ function attachEditorEvents() {
         } else {
           placeCaretInside(normalLine, false);
         }
+        pushHistorySnapshot(bodyEl);
         scheduleSave();
       }
       return;
     }
 
-    // Carry sticky formatting across Enter onto new lines
-    if (e.key === "Enter" && hasAnyActiveFormat()) {
-      requestAnimationFrame(() => {
-        ensureCaretMatchesActiveFormat(bodyEl);
-        updateToolbarIndicators();
-      });
+    // Commit history boundary on Enter & carry sticky formatting onto new lines
+    if (e.key === "Enter") {
+      pushHistorySnapshot(bodyEl);
+      if (hasAnyActiveFormat()) {
+        requestAnimationFrame(() => {
+          ensureCaretMatchesActiveFormat(bodyEl);
+          updateToolbarIndicators();
+        });
+      }
     }
   });
 
   bodyEl.addEventListener("paste", (e) => {
     if (!isEditMode) return;
     e.preventDefault();
+    pushHistorySnapshot(bodyEl);
     if (hasAnyActiveFormat()) {
       ensureCaretMatchesActiveFormat(bodyEl);
     }
     const text = e.clipboardData?.getData("text/plain") || "";
     document.execCommand("insertText", false, text);
+    pushHistorySnapshot(bodyEl);
   });
 
   toolbar.addEventListener("click", (e) => {
     if (!isEditMode) return;
+
+    if (e.target.closest("#editor-undo-btn")) {
+      closePopovers();
+      performUndo();
+      return;
+    }
+
+    if (e.target.closest("#editor-redo-btn")) {
+      closePopovers();
+      performRedo();
+      return;
+    }
 
     const cmdBtn = e.target.closest("[data-cmd]");
     if (cmdBtn) {
@@ -1182,6 +1558,8 @@ function attachEditorEvents() {
         bodyEl.focus();
       }
 
+      pushHistorySnapshot(bodyEl);
+
       if (cmd === "removeFormat") {
         resetActiveFormat();
         const sel = window.getSelection();
@@ -1193,12 +1571,14 @@ function attachEditorEvents() {
         } else {
           ensureCaretMatchesActiveFormat(bodyEl);
         }
+        pushHistorySnapshot(bodyEl);
         updateToolbarIndicators();
         scheduleSave();
         return;
       }
 
       document.execCommand(cmd, false, val);
+      pushHistorySnapshot(bodyEl);
       updateToolbarIndicators();
       scheduleSave();
       return;
@@ -1238,12 +1618,14 @@ function attachEditorEvents() {
         sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
 
       if (hasSelection) {
+        pushHistorySnapshot(bodyEl);
         if (val === "default") {
           clearSelectionTextColor(bodyEl);
         } else {
           document.execCommand("styleWithCSS", false, true);
           document.execCommand("foreColor", false, val);
         }
+        pushHistorySnapshot(bodyEl);
       } else {
         ensureCaretMatchesActiveFormat(bodyEl);
       }
@@ -1265,8 +1647,10 @@ function attachEditorEvents() {
         sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
 
       if (hasSelection) {
+        pushHistorySnapshot(bodyEl);
         document.execCommand("styleWithCSS", false, true);
         document.execCommand("hiliteColor", false, val);
+        pushHistorySnapshot(bodyEl);
       } else {
         ensureCaretMatchesActiveFormat(bodyEl);
       }
@@ -1307,7 +1691,9 @@ function attachEditorEvents() {
     if (removeBtn && isEditMode) {
       e.preventDefault();
       e.stopPropagation();
+      pushHistorySnapshot(bodyEl);
       removeBtn.closest(".explanation-block")?.remove();
+      pushHistorySnapshot(bodyEl);
       scheduleSave();
       return;
     }
@@ -1382,12 +1768,31 @@ function attachEditorEvents() {
     currentNoteId = null;
     isEditMode = false;
     resetActiveFormat();
+    clearHistory();
     if (onCloseCallback) onCloseCallback();
   });
 }
 
 export function initEditorView({ onClose }) {
   onCloseCallback = onClose;
+
+  // Global Undo/Redo shortcuts while editing a note (title input keeps native undo)
+  document.addEventListener("keydown", (e) => {
+    if (!isEditMode || !currentNoteId) return;
+    const activeEl = document.activeElement;
+    if (activeEl?.id === "editor-title" || activeEl?.closest("#modal-root")) return;
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        performUndo();
+      } else if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        performRedo();
+      }
+    }
+  });
 
   document.addEventListener("selectionchange", () => {
     if (isEditMode && currentNoteId) {
@@ -1431,6 +1836,7 @@ export async function closeEditor({ notify = true } = {}) {
   currentNoteId = null;
   isEditMode = false;
   resetActiveFormat();
+  clearHistory();
   const container = document.getElementById("editor-view");
   if (container) container.innerHTML = "";
   if (notify && onCloseCallback) onCloseCallback();
