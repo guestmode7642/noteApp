@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NoteVault</title>
+  <link rel="stylesheet" href="./css/base.css" />
+  <link rel="stylesheet" href="./css/auth.css" />
+  <link rel="stylesheet" href="./css/layout.css" />
+  <link rel="stylesheet" href="./css/notes.css" />
+  <link rel="stylesheet" href="./css/notes.css" />
+  <link rel="stylesheet" href="./css/editor.css" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="NoteVault" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+</head>
+<body>
+  <div id="loading-screen" class="loading-screen">
+    <div class="spinner"></div>
+    <p>Loading your workspace...</p>
+  </div>
+
+  <main id="auth-view" class="auth-wrapper hidden">
+    <section class="auth-card">
+      <div class="auth-header">
+        <div class="brand-badge">NV</div>
+        <h1 id="auth-title">Welcome back</h1>
+        <p id="auth-subtitle" class="muted">Sign in to access your private notes</p>
+      </div>
+
+      <div id="auth-error" class="alert alert-error hidden"></div>
+      <div id="auth-success" class="alert alert-success hidden"></div>
+
+      <form id="auth-form" class="auth-form" novalidate>
+        <div id="name-group" class="field hidden">
+          <label for="auth-name">Your Name</label>
+          <input id="auth-name" type="text" placeholder="e.g. Rahul" autocomplete="name" />
+        </div>
+
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" type="email" placeholder="you@example.com" required autocomplete="email" />
+        </div>
+
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" placeholder="At least 6 characters" required autocomplete="current-password" />
+        </div>
+
+        <button id="auth-submit-btn" type="submit" class="btn btn-primary full-width">
+          Sign In
+        </button>
+      </form>
+
+      <div class="auth-actions">
+        <button id="forgot-password-btn" type="button" class="link-btn">Forgot password?</button>
+        <p class="muted">
+          <span id="toggle-auth-text">New here?</span>
+          <button id="toggle-auth-mode-btn" type="button" class="link-btn">Create an account</button>
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-badge small">NV</span>
+        <span class="brand-name">NoteVault</span>
+      </div>
+
+        <div class="topbar-right">
+        <button id="install-app-btn" type="button" class="btn btn-primary btn-pill hidden">
+          Install App
+        </button>
+        <span id="sync-badge" class="sync-badge online">Online</span>
+        <span id="user-greeting" class="user-greeting"></span>
+        <button id="logout-btn" type="button" class="btn btn-ghost">Log Out</button>
+      </div>
+    </header>
+
+    <main id="workspace-container" class="workspace-container">
+      <div id="home-view"></div>
+      <div id="editor-view" class="hidden"></div>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

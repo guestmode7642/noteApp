@@ -1,0 +1,251 @@
+.editor-shell {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 115px);
+}
+
+.editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-header-left,
+.editor-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.save-status {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.editor-title-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  padding: 18px 20px 10px;
+  font-family: inherit;
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: var(--text);
+  background: transparent;
+}
+
+.editor-title-input::placeholder {
+  color: #94a3b8;
+}
+
+/* Sticky Formatting Toolbar */
+.editor-toolbar {
+  position: sticky;
+  top: 57px;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  background: #f8fafc;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 6px;
+  margin-right: 4px;
+  border-right: 1px solid var(--border);
+}
+
+.toolbar-group:last-child {
+  border-right: none;
+  margin-right: 0;
+  padding-right: 0;
+}
+
+.tool-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.tool-btn:hover {
+  background: #e2e8f0;
+}
+
+.tool-btn.active {
+  background: #dbeafe;
+  color: var(--primary);
+  border-color: #93c5fd;
+}
+
+/* Colour & Highlight Pickers */
+.picker-wrap {
+  position: relative;
+}
+
+.color-indicator {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  margin-top: 2px;
+}
+
+.color-popover {
+  position: absolute;
+  top: 38px;
+  left: 0;
+  z-index: 30;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  display: grid;
+  grid-template-columns: repeat(4, 28px);
+  gap: 6px;
+}
+
+.swatch-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.swatch-btn:hover {
+  transform: scale(1.08);
+}
+
+/* Editable Note Body */
+.editor-body {
+  flex: 1;
+  padding: 18px 20px 48px;
+  outline: none;
+  font-size: 1rem;
+  line-height: 1.65;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.editor-body:empty::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.editor-body h1 {
+  font-size: 1.45rem;
+  margin: 14px 0 8px;
+  line-height: 1.3;
+}
+
+.editor-body h2 {
+  font-size: 1.2rem;
+  margin: 12px 0 6px;
+  line-height: 1.35;
+}
+
+.editor-body ul,
+.editor-body ol {
+  padding-left: 24px;
+  margin: 8px 0;
+}
+
+/* Interactive Checklists inside Editor */
+.checklist-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.checklist-box {
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.checklist-text {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+}
+
+.checklist-item.checked .checklist-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+/* Lock Modal Extras */
+.modal-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.modal-subtext {
+  margin: 0 0 12px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.modal-footer-link {
+  margin-top: 12px;
+  text-align: center;
+}
+
+@media (max-width: 600px) {
+  .editor-shell {
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    min-height: calc(100vh - 76px);
+  }
+  .editor-title-input {
+    font-size: 1.3rem;
+    padding: 14px 14px 8px;
+  }
+  .editor-body {
+    padding: 14px 14px 60px;
+  }
+  .editor-toolbar {
+    top: 53px;
+    padding: 6px 10px;
+  }
+}
