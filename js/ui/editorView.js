@@ -25,6 +25,7 @@ const HIGHLIGHT_COLORS = [
 ];
 
 let currentNoteId = null;
+let isEditMode = false;
 let saveTimer = null;
 let isDirty = false;
 let savedRange = null;
@@ -48,7 +49,6 @@ function setSaveStatus(text) {
   if (el) el.textContent = text;
 }
 
-// Keep user text selection alive when opening colour/highlight pickers (especially on mobile)
 function saveSelection() {
   const sel = window.getSelection();
   if (sel && sel.rangeCount > 0) {
@@ -58,7 +58,7 @@ function saveSelection() {
 
 function restoreSelection() {
   const body = document.getElementById("editor-body");
-  if (!body) return;
+  if (!body || !isEditMode) return;
   body.focus();
   if (savedRange) {
     const sel = window.getSelection();
@@ -81,7 +81,6 @@ function sanitizeHtml(html) {
   return temp.innerHTML;
 }
 
-// Generates a clean preview string (including tick marks for checklists) for Home cards & Search
 function extractPlainText(bodyEl) {
   const clone = bodyEl.cloneNode(true);
   clone.querySelectorAll(".checklist-item").forEach((item) => {
@@ -135,7 +134,7 @@ function placeCaretInside(el, atEnd = false) {
 
 function insertChecklistAtCursor() {
   const body = document.getElementById("editor-body");
-  if (!body) return;
+  if (!body || !isEditMode) return;
 
   restoreSelection();
   const sel = window.getSelection();
@@ -224,6 +223,38 @@ function closePopovers() {
   document.getElementById("highlight-color-popover")?.classList.add("hidden");
 }
 
+function applyEditModeUI(focusBody = false) {
+  const shell = document.getElementById("editor-shell");
+  const toolbar = document.getElementById("editor-toolbar");
+  const titleEl = document.getElementById("editor-title");
+  const bodyEl = document.getElementById("editor-body");
+  const modeBtn = document.getElementById("editor-mode-btn");
+  if (!shell || !toolbar || !titleEl || !bodyEl || !modeBtn) return;
+
+  closePopovers();
+
+  shell.classList.toggle("is-read-mode", !isEditMode);
+  toolbar.classList.toggle("hidden", !isEditMode);
+
+  titleEl.readOnly = !isEditMode;
+  titleEl.tabIndex = isEditMode ? 0 : -1;
+  bodyEl.setAttribute("contenteditable", String(isEditMode));
+
+  if (isEditMode) {
+    modeBtn.textContent = "✓ Done";
+    modeBtn.className = "btn btn-primary btn-pill";
+    if (focusBody) {
+      bodyEl.focus();
+      placeCaretInside(bodyEl, true);
+    }
+  } else {
+    modeBtn.textContent = "✏️ Edit";
+    modeBtn.className = "btn btn-ghost btn-pill";
+    titleEl.blur();
+    bodyEl.blur();
+  }
+}
+
 function updateHeaderActionButtons() {
   const note = getCurrentNote();
   const pinBtn = document.getElementById("editor-pin-btn");
@@ -244,13 +275,16 @@ function renderEditorShell(note) {
   const container = document.getElementById("editor-view");
 
   container.innerHTML = `
-    <div class="editor-shell">
+    <div id="editor-shell" class="editor-shell ${isEditMode ? "" : "is-read-mode"}">
       <div class="editor-header">
         <div class="editor-header-left">
           <button type="button" class="btn btn-ghost btn-pill" id="editor-back-btn">← Back</button>
           <span id="editor-save-status" class="save-status">Saved</span>
         </div>
         <div class="editor-header-right">
+          <button type="button" class="btn ${isEditMode ? "btn-primary" : "btn-ghost"} btn-pill" id="editor-mode-btn">
+            ${isEditMode ? "✓ Done" : "✏️ Edit"}
+          </button>
           <button type="button" class="btn btn-ghost btn-pill ${note.isPinned ? "active" : ""}" id="editor-pin-btn">
             ${note.isPinned ? "📌 Pinned" : "📌 Pin"}
           </button>
@@ -271,7 +305,7 @@ function renderEditorShell(note) {
         value="${escapeHtml(note.title || "")}"
       />
 
-      <div class="editor-toolbar" id="editor-toolbar">
+      <div class="editor-toolbar ${isEditMode ? "" : "hidden"}" id="editor-toolbar">
         <div class="toolbar-group">
           <button type="button" class="tool-btn" data-cmd="formatBlock" data-val="H1" title="Heading 1">H1</button>
           <button type="button" class="tool-btn" data-cmd="formatBlock" data-val="H2" title="Heading 2">H2</button>
@@ -342,7 +376,7 @@ function renderEditorShell(note) {
       <div
         id="editor-body"
         class="editor-body"
-        contenteditable="true"
+        contenteditable="${isEditMode}"
         data-placeholder="Start writing your thoughts, notes, or checklists..."
       ></div>
     </div>
@@ -352,6 +386,7 @@ function renderEditorShell(note) {
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
   attachEditorEvents();
+  applyEditModeUI(isEditMode);
 }
 
 function attachEditorEvents() {
@@ -359,15 +394,19 @@ function attachEditorEvents() {
   const bodyEl = document.getElementById("editor-body");
   const toolbar = document.getElementById("editor-toolbar");
 
-  titleEl.addEventListener("input", scheduleSave);
-  bodyEl.addEventListener("input", scheduleSave);
+  titleEl.addEventListener("input", () => {
+    if (isEditMode) scheduleSave();
+  });
 
-  // Prevent toolbar clicks from stealing focus / clearing selected text
+  bodyEl.addEventListener("input", () => {
+    if (isEditMode) scheduleSave();
+  });
+
   toolbar.addEventListener("mousedown", (e) => {
     e.preventDefault();
   });
 
-  // Track checkbox ticks inside the note
+  // Checkboxes stay interactive in both Read Mode and Edit Mode
   bodyEl.addEventListener("change", (e) => {
     if (!e.target.classList.contains("checklist-box")) return;
     const box = e.target;
@@ -380,8 +419,8 @@ function attachEditorEvents() {
     persistNoteNow();
   });
 
-  // Smooth Enter & Backspace behaviour inside checklists
   bodyEl.addEventListener("keydown", (e) => {
+    if (!isEditMode) return;
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
 
@@ -395,7 +434,6 @@ function attachEditorEvents() {
     if (e.key === "Enter") {
       e.preventDefault();
       if (!textEl || textEl.textContent.trim() === "") {
-        // Exit checklist mode on empty item
         const normalLine = document.createElement("div");
         normalLine.innerHTML = "<br>";
         checklistRow.replaceWith(normalLine);
@@ -422,15 +460,16 @@ function attachEditorEvents() {
     }
   });
 
-  // Paste as clean plain text so copied web pages don't inject messy styles
   bodyEl.addEventListener("paste", (e) => {
+    if (!isEditMode) return;
     e.preventDefault();
     const text = e.clipboardData?.getData("text/plain") || "";
     document.execCommand("insertText", false, text);
   });
 
-  // Toolbar commands
   toolbar.addEventListener("click", (e) => {
+    if (!isEditMode) return;
+
     const cmdBtn = e.target.closest("[data-cmd]");
     if (cmdBtn) {
       closePopovers();
@@ -491,7 +530,20 @@ function attachEditorEvents() {
 
   bodyEl.addEventListener("click", closePopovers);
 
-  // Header buttons
+  // Toggle Read Mode <-> Edit Mode
+  document.getElementById("editor-mode-btn").addEventListener("click", async () => {
+    if (isEditMode) {
+      if (isDirty) {
+        await persistNoteNow();
+      }
+      isEditMode = false;
+      applyEditModeUI(false);
+    } else {
+      isEditMode = true;
+      applyEditModeUI(true);
+    }
+  });
+
   document.getElementById("editor-back-btn").addEventListener("click", async () => {
     await closeEditor();
   });
@@ -520,6 +572,7 @@ function attachEditorEvents() {
     isDirty = false;
     await trashNote(store.user.uid, note.id);
     currentNoteId = null;
+    isEditMode = false;
     if (onCloseCallback) onCloseCallback();
   });
 }
@@ -527,7 +580,6 @@ function attachEditorEvents() {
 export function initEditorView({ onClose }) {
   onCloseCallback = onClose;
 
-  // Save immediately if user switches apps or tabs on mobile/laptop
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && isDirty && currentNoteId) {
       persistNoteNow();
@@ -540,11 +592,16 @@ export function openNoteInEditor(noteOrStub) {
     id: noteOrStub.id,
     title: noteOrStub.title || "Untitled note",
     contentHtml: "",
+    plainText: "",
     isPinned: false,
     lockHash: null
   };
 
+  const isEmpty =
+    !(liveNote.contentHtml || "").trim() && !(liveNote.plainText || "").trim();
+
   currentNoteId = liveNote.id;
+  isEditMode = isEmpty; // New/empty notes start ready to type; filled notes open cleanly in Read Mode
   isDirty = false;
   savedRange = null;
   activePopover = null;
@@ -556,6 +613,7 @@ export async function closeEditor() {
     await persistNoteNow();
   }
   currentNoteId = null;
+  isEditMode = false;
   const container = document.getElementById("editor-view");
   if (container) container.innerHTML = "";
   if (onCloseCallback) onCloseCallback();

@@ -248,6 +248,10 @@
     top: 53px;
     padding: 6px 10px;
   }
+  .editor-header {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
 }
 #open-highlight-btn span {
   color: #1c2430;
@@ -256,4 +260,18 @@
 [data-highlight-color="transparent"] {
   background: var(--surface) !important;
   color: var(--text);
+}
+/* Read Mode clean layout */
+.editor-shell.is-read-mode .editor-title-input {
+  cursor: default;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
+}
+
+.editor-shell.is-read-mode .editor-body {
+  cursor: default;
+}
+
+.editor-shell.is-read-mode .editor-body:empty::before {
+  content: "Empty note — tap Edit to start writing.";
 }
