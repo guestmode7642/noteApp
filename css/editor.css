@@ -12,8 +12,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
+  gap: 7px;
+  padding: 10px 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -21,7 +21,7 @@
 .editor-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
 }
 
 .save-status {
