@@ -924,7 +924,7 @@ function renderEditorShell(note) {
           <button type="button" class="tool-btn" data-cmd="insertUnorderedList" title="Bullet list">• List</button>
           <button type="button" class="tool-btn" data-cmd="insertOrderedList" title="Numbered list">1. List</button>
           <button type="button" class="tool-btn" id="insert-checklist-btn" title="Add checklist item">☑ Checklist</button>
-          <button type="button" class="tool-btn" id="insert-explanation-btn" title="Add collapsible explanation">ⓘ</button>
+          <button type="button" class="tool-btn" id="insert-explanation-btn" title="Add collapsible explanation">> Explain</button>
           <button type="button" class="tool-btn" id="insert-divider-btn" title="Insert divider line">— Divider</button>
         </div>
 
