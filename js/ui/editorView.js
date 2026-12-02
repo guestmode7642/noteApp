@@ -155,7 +155,36 @@ function insertChecklistAtCursor() {
     body.appendChild(row);
   }
 
-  placeCaretInside(row.querySelector(".checklist-text"), false);
+placeCaretInside(row.querySelector(".checklist-text"), false);
+  scheduleSave();
+}
+
+function insertDividerAtCursor() {
+  const body = document.getElementById("editor-body");
+  if (!body) return;
+
+  restoreSelection();
+  const sel = window.getSelection();
+  const hr = document.createElement("hr");
+  const nextLine = document.createElement("div");
+  nextLine.innerHTML = "<br>";
+
+  if (sel && sel.rangeCount > 0 && body.contains(sel.anchorNode)) {
+    let anchorBlock = sel.anchorNode;
+    while (anchorBlock && anchorBlock.parentNode !== body) {
+      anchorBlock = anchorBlock.parentNode;
+    }
+
+    if (anchorBlock && anchorBlock.parentNode === body) {
+      anchorBlock.after(hr, nextLine);
+    } else {
+      body.append(hr, nextLine);
+    }
+  } else {
+    body.append(hr, nextLine);
+  }
+
+  placeCaretInside(nextLine, false);
   scheduleSave();
 }
 
@@ -366,6 +395,7 @@ function renderEditorShell(note) {
           <button type="button" class="tool-btn" data-cmd="insertUnorderedList" title="Bullet list">• List</button>
           <button type="button" class="tool-btn" data-cmd="insertOrderedList" title="Numbered list">1. List</button>
           <button type="button" class="tool-btn" id="insert-checklist-btn" title="Add checklist item">☑ Checklist</button>
+          <button type="button" class="tool-btn" id="insert-divider-btn" title="Insert divider line">— Divider</button>
         </div>
 
         <div class="toolbar-group">
@@ -525,6 +555,13 @@ function attachEditorEvents() {
       closePopovers();
       saveSelection();
       insertChecklistAtCursor();
+      return;
+    }
+
+    if (e.target.closest("#insert-divider-btn")) {
+      closePopovers();
+      saveSelection();
+      insertDividerAtCursor();
     }
   });
 
