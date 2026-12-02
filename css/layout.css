@@ -47,8 +47,8 @@
 }
 
 .sync-badge.offline {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--warning-bg);
+  color: var(--warning-text);
 }
 
 .workspace-container {

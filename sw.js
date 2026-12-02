@@ -1,4 +1,4 @@
-const CACHE_NAME = "notevault-v1";
+const CACHE_NAME = "notevault-v2";
 
 const APP_SHELL_FILES = [
   "./",
@@ -15,6 +15,7 @@ const APP_SHELL_FILES = [
   "./js/services/folderService.js",
   "./js/services/noteService.js",
   "./js/services/pwaService.js",
+  "./js/services/themeService.js",
   "./js/state/store.js",
   "./js/ui/authView.js",
   "./js/ui/homeView.js",

@@ -1,3 +1,4 @@
+import { initTheme } from "./services/themeService.js";
 import { initPwa } from "./services/pwaService.js";
 import { onUserChanged, logOut } from "./services/authService.js";
 import { subscribeToFolders } from "./services/folderService.js";
@@ -48,6 +49,7 @@ function updateNetworkBadge() {
 window.addEventListener("online", updateNetworkBadge);
 window.addEventListener("offline", updateNetworkBadge);
 updateNetworkBadge();
+initTheme();
 initPwa();
 
 initAuthView();

@@ -41,9 +41,9 @@
 }
 
 .btn-pill.active {
-  background: #e0ebff;
+  background: var(--primary-soft);
   color: var(--primary);
-  border-color: #bfdbfe;
+  border-color: var(--primary-border);
 }
 
 /* Breadcrumbs */
@@ -90,9 +90,9 @@
   padding: 12px 16px;
   margin-bottom: 18px;
   border-radius: 10px;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  color: #9a3412;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  color: var(--warning-text);
   font-size: 0.9rem;
 }
 
@@ -138,8 +138,8 @@
 }
 
 .item-card:hover {
-  border-color: #cbd5e1;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
 }
 
 .items-container.list .item-card {
@@ -221,7 +221,7 @@
 }
 
 .badge-tag.pin {
-  background: #eff6ff;
+  background: var(--primary-soft);
   color: var(--primary);
 }
 
@@ -426,8 +426,8 @@
 }
 
 .move-option.selected {
-  background: #eff6ff;
-  border-color: #93c5fd;
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
   color: var(--primary);
   font-weight: 600;
 }

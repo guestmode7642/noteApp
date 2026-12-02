@@ -53,8 +53,14 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   font: inherit;
-  background: #ffffff;
+  background: var(--input-bg);
   color: var(--text);
+}
+
+.auth-theme-btn {
+  position: fixed;
+  top: 16px;
+  right: 16px;
 }
 
 .field input:focus {

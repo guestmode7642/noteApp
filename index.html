@@ -3,6 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      const saved = localStorage.getItem("nv_theme");
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+    })();
+  </script>
   <title>NoteVault</title>
   <link rel="stylesheet" href="./css/base.css" />
   <link rel="stylesheet" href="./css/auth.css" />
@@ -25,6 +32,7 @@
   </div>
 
   <main id="auth-view" class="auth-wrapper hidden">
+    <button type="button" class="btn btn-ghost btn-pill auth-theme-btn" data-theme-toggle aria-label="Toggle theme">🌙</button>
     <section class="auth-card">
       <div class="auth-header">
         <div class="brand-badge">NV</div>
@@ -73,7 +81,8 @@
         <span class="brand-name">NoteVault</span>
       </div>
 
-        <div class="topbar-right">
+      <div class="topbar-right">
+        <button type="button" class="btn btn-ghost btn-pill" data-theme-toggle aria-label="Toggle theme">🌙</button>
         <button id="install-app-btn" type="button" class="btn btn-primary btn-pill hidden">
           Install App
         </button>

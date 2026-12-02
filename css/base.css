@@ -1,19 +1,53 @@
 :root {
+  color-scheme: light;
   --bg: #f6f7f9;
   --surface: #ffffff;
+  --surface-subtle: #f8fafc;
   --surface-hover: #f1f3f6;
+  --input-bg: #ffffff;
   --border: #e2e6ec;
+  --border-strong: #cbd5e1;
   --text: #1c2430;
   --text-muted: #647084;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
+  --primary-soft: #eff6ff;
+  --primary-border: #93c5fd;
   --danger-bg: #fef2f2;
   --danger-text: #b91c1c;
   --success-bg: #ecfdf5;
   --success-text: #047857;
+  --warning-bg: #fff7ed;
+  --warning-border: #fed7aa;
+  --warning-text: #9a3412;
   --radius: 12px;
   --shadow: 0 6px 24px rgba(15, 23, 42, 0.06);
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-subtle: #162032;
+  --surface-hover: #293548;
+  --input-bg: #0f172a;
+  --border: #334155;
+  --border-strong: #475569;
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-soft: rgba(59, 130, 246, 0.18);
+  --primary-border: rgba(96, 165, 250, 0.45);
+  --danger-bg: rgba(239, 68, 68, 0.16);
+  --danger-text: #fca5a5;
+  --success-bg: rgba(16, 185, 129, 0.16);
+  --success-text: #6ee7b7;
+  --warning-bg: rgba(245, 158, 11, 0.16);
+  --warning-border: rgba(245, 158, 11, 0.35);
+  --warning-text: #fcd34d;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 
 *, *::before, *::after {
