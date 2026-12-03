@@ -1,7 +1,7 @@
 const STORAGE_KEY = "nv_theme";
 const THEME_COLORS = {
-  light: "#2563eb",
-  dark: "#0f172a"
+  light: "#ffffff",
+  dark: "#1e293b"
 };
 
 export function getActiveTheme() {
