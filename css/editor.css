@@ -113,6 +113,13 @@
   background: transparent;
 }
 
+.font-size-badge {
+  min-width: 34px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
 /* Colour & Highlight Pickers */
 .picker-wrap {
   position: relative;
@@ -176,13 +183,13 @@
 }
 
 .editor-body h1 {
-  font-size: 1.45rem;
+  font-size: 1.45em;
   margin: 14px 0 8px;
   line-height: 1.3;
 }
 
 .editor-body h2 {
-  font-size: 1.2rem;
+  font-size: 1.2em;
   margin: 12px 0 6px;
   line-height: 1.35;
 }
@@ -361,7 +368,7 @@
 .explanation-body {
   padding: 6px 14px 12px;
   border-top: 1px solid var(--border);
-  font-size: 0.95rem;
+  font-size: 0.95em;
   line-height: 1.6;
   color: var(--text);
   outline: none;

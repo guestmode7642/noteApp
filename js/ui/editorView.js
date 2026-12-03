@@ -26,8 +26,13 @@ const HIGHLIGHT_COLORS = [
 
 const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "LI", "BLOCKQUOTE"]);
 const MAX_HISTORY = 100;
+const DEFAULT_FONT_SIZE = 16;
+const MIN_FONT_SIZE = 12;
+const MAX_FONT_SIZE = 40;
+const FONT_SIZE_STEP = 2;
 
 let currentNoteId = null;
+let currentNoteFontSize = DEFAULT_FONT_SIZE;
 let isEditMode = false;
 let saveTimer = null;
 let isDirty = false;
@@ -289,7 +294,7 @@ function resetHistory(bodyEl) {
     historyTimer = null;
   }
   undoStack = bodyEl
-    ? [{ html: getCleanBodyHtml(bodyEl), caret: getCaretCharacterOffset(bodyEl) }]
+    ? [{ html: getCleanBodyHtml(bodyEl), caret: getCaretCharacterOffset(bodyEl), fontSize: currentNoteFontSize }]
     : [];
   redoStack = [];
   hasUnsnapshottedEdit = false;
@@ -309,13 +314,13 @@ function pushHistorySnapshot(bodyEl) {
 
   hasUnsnapshottedEdit = false;
 
-  if (top && top.html === html) {
+  if (top && top.html === html && top.fontSize === currentNoteFontSize) {
     top.caret = caret;
     updateHistoryButtons();
     return;
   }
 
-  undoStack.push({ html, caret });
+  undoStack.push({ html, caret, fontSize: currentNoteFontSize });
   if (undoStack.length > MAX_HISTORY) {
     undoStack.shift();
   }
@@ -339,6 +344,8 @@ function scheduleHistorySnapshot(bodyEl) {
 function restoreHistorySnapshot(bodyEl, snap) {
   isApplyingHistory = true;
   try {
+    currentNoteFontSize = clampFontSize(Number(snap.fontSize) || DEFAULT_FONT_SIZE);
+    applyNoteFontSize(bodyEl, currentNoteFontSize);
     bodyEl.innerHTML = snap.html;
     syncCheckboxesFromAttributes(bodyEl);
     bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
@@ -369,9 +376,8 @@ function performUndo() {
   const currentCaret = getCaretCharacterOffset(bodyEl);
   const top = undoStack[undoStack.length - 1];
 
-  // If user typed recently before the debounce timer committed it, undo back to the last snapshot
-  if (currentHtml !== top.html) {
-    redoStack.push({ html: currentHtml, caret: currentCaret });
+  if (currentHtml !== top.html || currentNoteFontSize !== top.fontSize) {
+    redoStack.push({ html: currentHtml, caret: currentCaret, fontSize: currentNoteFontSize });
     restoreHistorySnapshot(bodyEl, top);
     return;
   }
@@ -383,7 +389,7 @@ function performUndo() {
   }
 
   const popped = undoStack.pop();
-  redoStack.push({ html: popped.html, caret: currentCaret ?? popped.caret });
+  redoStack.push({ html: popped.html, caret: currentCaret ?? popped.caret, fontSize: popped.fontSize });
   const target = undoStack[undoStack.length - 1];
   restoreHistorySnapshot(bodyEl, target);
 }
@@ -712,6 +718,160 @@ function updateToolbarIndicators() {
     const allChecklist = units.length > 0 && units.every((u) => u.isChecklist);
     checklistBtn.classList.toggle("active", allChecklist);
   }
+
+  const displaySize = getActiveFontSize(bodyEl);
+  const sizeResetBtn = document.getElementById("font-size-reset-btn");
+  const sizeDecBtn = document.getElementById("font-size-dec-btn");
+  const sizeIncBtn = document.getElementById("font-size-inc-btn");
+  if (sizeResetBtn) {
+    sizeResetBtn.textContent = `${displaySize}`;
+    sizeResetBtn.classList.toggle("active", displaySize !== DEFAULT_FONT_SIZE);
+  }
+  if (sizeDecBtn) sizeDecBtn.disabled = displaySize <= MIN_FONT_SIZE;
+  if (sizeIncBtn) sizeIncBtn.disabled = displaySize >= MAX_FONT_SIZE;
+}
+
+function clampFontSize(size) {
+  return Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(size)));
+}
+
+function applyNoteFontSize(bodyEl, size) {
+  if (!bodyEl) return;
+  bodyEl.style.fontSize = `${clampFontSize(size)}px`;
+}
+
+function getActiveFontSize(bodyEl) {
+  const sel = window.getSelection();
+  if (
+    bodyEl &&
+    sel &&
+    sel.rangeCount > 0 &&
+    !sel.isCollapsed &&
+    bodyEl.contains(sel.anchorNode) &&
+    bodyEl.contains(sel.focusNode)
+  ) {
+    const range = sel.getRangeAt(0);
+    const el =
+      range.startContainer.nodeType === 3
+        ? range.startContainer.parentElement
+        : range.startContainer;
+    if (el && bodyEl.contains(el)) {
+      const computed = parseFloat(window.getComputedStyle(el).fontSize);
+      if (!Number.isNaN(computed)) {
+        return clampFontSize(computed);
+      }
+    }
+  }
+  return currentNoteFontSize;
+}
+
+function adjustTextSize(delta) {
+  const bodyEl = document.getElementById("editor-body");
+  if (!bodyEl || !isEditMode) return;
+
+  const sel = window.getSelection();
+  const hasSelection =
+    sel &&
+    sel.rangeCount > 0 &&
+    !sel.isCollapsed &&
+    bodyEl.contains(sel.anchorNode) &&
+    bodyEl.contains(sel.focusNode);
+
+  // Case 1: Text is selected -> resize only the selection
+  if (hasSelection) {
+    const currentPx = getActiveFontSize(bodyEl);
+    const targetPx = delta === 0 ? currentNoteFontSize : clampFontSize(currentPx + delta);
+    if (delta !== 0 && targetPx === currentPx) return;
+
+    pushHistorySnapshot(bodyEl);
+
+    document.execCommand("styleWithCSS", false, false);
+    document.execCommand("fontSize", false, "7");
+
+    const selectionNodes = [];
+    bodyEl.querySelectorAll('font[size="7"]').forEach((fontEl) => {
+      fontEl.querySelectorAll("[style]").forEach((child) => {
+        if (child.style.fontSize) {
+          child.style.fontSize = "";
+          if (!child.getAttribute("style")?.trim()) {
+            child.removeAttribute("style");
+          }
+        }
+      });
+
+      if (delta === 0 && !fontEl.parentElement?.closest(".nv-fs")) {
+        const frag = document.createDocumentFragment();
+        const children = Array.from(fontEl.childNodes);
+        children.forEach((n) => frag.appendChild(n));
+        fontEl.replaceWith(frag);
+        selectionNodes.push(...children);
+        return;
+      }
+
+      const span = document.createElement("span");
+      span.className = "nv-fs";
+      span.style.fontSize = `${targetPx}px`;
+      while (fontEl.firstChild) {
+        span.appendChild(fontEl.firstChild);
+      }
+      fontEl.replaceWith(span);
+
+      const parent = span.parentElement;
+      if (
+        parent &&
+        parent.classList.contains("nv-fs") &&
+        parent.childNodes.length === 1 &&
+        parent.firstChild === span
+      ) {
+        parent.style.fontSize = span.style.fontSize;
+        while (span.firstChild) {
+          parent.appendChild(span.firstChild);
+        }
+        span.remove();
+        selectionNodes.push(parent);
+      } else {
+        selectionNodes.push(span);
+      }
+    });
+
+    const validNodes = selectionNodes.filter((n) => n && n.isConnected);
+    if (validNodes.length > 0) {
+      const newRange = document.createRange();
+      newRange.setStartBefore(validNodes[0]);
+      newRange.setEndAfter(validNodes[validNodes.length - 1]);
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+    }
+
+    pushHistorySnapshot(bodyEl);
+    updateToolbarIndicators();
+    scheduleSave();
+    return;
+  }
+
+  // Case 2: Nothing is selected -> resize the entire note
+  const nextNoteSize =
+    delta === 0 ? DEFAULT_FONT_SIZE : clampFontSize(currentNoteFontSize + delta);
+  const actualDelta = nextNoteSize - currentNoteFontSize;
+  if (actualDelta === 0) return;
+
+  pushHistorySnapshot(bodyEl);
+
+  currentNoteFontSize = nextNoteSize;
+  applyNoteFontSize(bodyEl, currentNoteFontSize);
+
+  bodyEl.querySelectorAll("[style]").forEach((el) => {
+    if (el.style.fontSize && el.style.fontSize.endsWith("px")) {
+      const oldPx = parseFloat(el.style.fontSize);
+      if (!Number.isNaN(oldPx)) {
+        el.style.fontSize = `${clampFontSize(oldPx + actualDelta)}px`;
+      }
+    }
+  });
+
+  pushHistorySnapshot(bodyEl);
+  updateToolbarIndicators();
+  scheduleSave();
 }
 
 function toggleInlineFormat(cmd) {
@@ -1307,7 +1467,8 @@ async function persistNoteNow() {
   const writePromise = updateNoteContent(store.user.uid, currentNoteId, {
     title,
     contentHtml,
-    plainText
+    plainText,
+    fontSize: currentNoteFontSize
   });
 
   if (!navigator.onLine) {
@@ -1449,6 +1610,12 @@ function renderEditorShell(note) {
         </div>
 
         <div class="toolbar-group">
+          <button type="button" class="tool-btn" id="font-size-dec-btn" title="Decrease text size">A−</button>
+          <button type="button" class="tool-btn font-size-badge" id="font-size-reset-btn" title="Reset text size to default (16px)">16</button>
+          <button type="button" class="tool-btn" id="font-size-inc-btn" title="Increase text size">A+</button>
+        </div>
+
+        <div class="toolbar-group">
           <button type="button" class="tool-btn" data-cmd="bold" title="Bold"><strong>B</strong></button>
           <button type="button" class="tool-btn" data-cmd="italic" title="Italic"><em>I</em></button>
           <button type="button" class="tool-btn" data-cmd="underline" title="Underline"><u>U</u></button>
@@ -1521,6 +1688,7 @@ function renderEditorShell(note) {
   `;
 
   const bodyEl = document.getElementById("editor-body");
+  applyNoteFontSize(bodyEl, currentNoteFontSize);
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
   resetHistory(bodyEl);
@@ -1852,6 +2020,24 @@ function attachEditorEvents() {
       return;
     }
 
+    if (e.target.closest("#font-size-dec-btn")) {
+      closePopovers();
+      adjustTextSize(-FONT_SIZE_STEP);
+      return;
+    }
+
+    if (e.target.closest("#font-size-inc-btn")) {
+      closePopovers();
+      adjustTextSize(FONT_SIZE_STEP);
+      return;
+    }
+
+    if (e.target.closest("#font-size-reset-btn")) {
+      closePopovers();
+      adjustTextSize(0);
+      return;
+    }
+
     const cmdBtn = e.target.closest("[data-cmd]");
     if (cmdBtn) {
       closePopovers();
@@ -2130,13 +2316,13 @@ export function openNoteInEditor(noteOrStub) {
     !(liveNote.contentHtml || "").trim() && !(liveNote.plainText || "").trim();
 
   currentNoteId = liveNote.id;
+  currentNoteFontSize = clampFontSize(Number(liveNote.fontSize) || DEFAULT_FONT_SIZE);
   isEditMode = isEmpty;
   isDirty = false;
   savedRange = null;
   activePopover = null;
   resetActiveFormat();
   renderEditorShell(liveNote);
-}
 
 export async function closeEditor({ notify = true } = {}) {
   if (isDirty && currentNoteId) {

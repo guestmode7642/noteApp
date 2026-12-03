@@ -102,11 +102,12 @@ export async function permanentlyDeleteNote(uid, noteId) {
   return deleteDoc(noteDoc(uid, noteId));
 }
 
-export async function updateNoteContent(uid, noteId, { title, contentHtml, plainText }) {
+export async function updateNoteContent(uid, noteId, { title, contentHtml, plainText, fontSize = 16 }) {
   return updateDoc(noteDoc(uid, noteId), {
     title: title.trim() || "Untitled note",
     contentHtml,
     plainText,
+    fontSize,
     updatedAt: serverTimestamp(),
     updatedAtMs: Date.now()
   });
