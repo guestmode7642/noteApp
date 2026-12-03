@@ -705,6 +705,13 @@ function updateToolbarIndicators() {
   });
   toolbar.querySelector('[data-cmd="insertUnorderedList"]')?.classList.toggle("active", inUl);
   toolbar.querySelector('[data-cmd="insertOrderedList"]')?.classList.toggle("active", inOl);
+
+  const checklistBtn = document.getElementById("insert-checklist-btn");
+  if (checklistBtn) {
+    const { units } = getSelectedChecklistUnits(bodyEl);
+    const allChecklist = units.length > 0 && units.every((u) => u.isChecklist);
+    checklistBtn.classList.toggle("active", allChecklist);
+  }
 }
 
 function toggleInlineFormat(cmd) {
@@ -735,7 +742,7 @@ function toggleInlineFormat(cmd) {
   scheduleSave();
 }
 
-function createChecklistNode(text = "", checked = false) {
+function createChecklistNode(text = "", checked = false, html = null) {
   const row = document.createElement("div");
   row.className = `checklist-item${checked ? " checked" : ""}`;
 
@@ -750,7 +757,10 @@ function createChecklistNode(text = "", checked = false) {
 
   const textDiv = document.createElement("div");
   textDiv.className = "checklist-text";
-  if (text) {
+  if (html !== null) {
+    const cleaned = html.trim();
+    textDiv.innerHTML = cleaned || "<br>";
+  } else if (text) {
     textDiv.textContent = text;
   } else {
     textDiv.innerHTML = "<br>";
@@ -770,32 +780,331 @@ function placeCaretInside(el, atEnd = false) {
   sel.addRange(range);
 }
 
-function insertChecklistAtCursor() {
+function isTopLevelBlockElement(node) {
+  if (!node || node.nodeType !== 1) return false;
+  return (
+    BLOCK_TAGS.has(node.tagName) ||
+    node.tagName === "UL" ||
+    node.tagName === "OL" ||
+    node.tagName === "HR" ||
+    node.classList.contains("checklist-item") ||
+    node.classList.contains("explanation-block")
+  );
+}
+
+function hasVisibleContentInRange(r) {
+  if (r.toString().replace(/\u200B/g, "").length > 0) return true;
+  const frag = r.cloneContents();
+  return Boolean(frag.querySelector && frag.querySelector("br, input, img"));
+}
+
+function doesRangeOverlapNode(range, node) {
+  if (!range.intersectsNode(node)) return false;
+
+  if (node.nodeType === 3) {
+    if (range.endContainer === node && range.endOffset === 0) return false;
+    if (range.startContainer === node && range.startOffset === node.nodeValue.length) return false;
+    return true;
+  }
+
+  const startInside = node.contains(range.startContainer);
+  const endInside = node.contains(range.endContainer);
+  if (startInside && endInside) return true;
+
+  if (endInside && !startInside) {
+    const pre = document.createRange();
+    pre.selectNodeContents(node);
+    pre.setEnd(range.endContainer, range.endOffset);
+    return hasVisibleContentInRange(pre);
+  }
+
+  if (startInside && !endInside) {
+    const post = document.createRange();
+    post.selectNodeContents(node);
+    post.setStart(range.startContainer, range.startOffset);
+    return hasVisibleContentInRange(post);
+  }
+
+  return true;
+}
+
+function getSelectedChecklistUnits(bodyEl) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !bodyEl.contains(sel.anchorNode)) {
+    return { container: bodyEl, units: [], range: null };
+  }
+
+  const range = sel.getRangeAt(0);
+  const startEl =
+    range.startContainer.nodeType === 3
+      ? range.startContainer.parentElement
+      : range.startContainer;
+  const endEl =
+    range.endContainer.nodeType === 3
+      ? range.endContainer.parentElement
+      : range.endContainer;
+
+  const startExp = startEl?.closest(".explanation-body");
+  const endExp = endEl?.closest(".explanation-body");
+  const container = startExp && startExp === endExp ? startExp : bodyEl;
+
+  if (range.collapsed) {
+    if (range.startContainer === container) {
+      const child =
+        container.childNodes[range.startOffset] ||
+        container.childNodes[range.startOffset - 1];
+      if (!child) return { container, units: [], range };
+      if (child.nodeType === 1 && child.classList.contains("checklist-item")) {
+        return { container, units: [{ type: "block", node: child, isChecklist: true }], range };
+      }
+      if (child.nodeType === 1 && (child.tagName === "HR" || child.classList.contains("explanation-block"))) {
+        return { container, units: [], range };
+      }
+      if (child.nodeType === 1 && (child.tagName === "UL" || child.tagName === "OL")) {
+        const firstLi = child.querySelector(":scope > li");
+        return {
+          container,
+          units: firstLi ? [{ type: "list-item", node: firstLi, list: child, isChecklist: false }] : [],
+          range
+        };
+      }
+      if (isTopLevelBlockElement(child)) {
+        return { container, units: [{ type: "block", node: child, isChecklist: false }], range };
+      }
+    }
+
+    const checklistRow = startEl?.closest(".checklist-item");
+    if (checklistRow && container.contains(checklistRow)) {
+      return { container, units: [{ type: "block", node: checklistRow, isChecklist: true }], range };
+    }
+
+    const li = startEl?.closest("li");
+    if (
+      li &&
+      container.contains(li) &&
+      (li.parentElement?.tagName === "UL" || li.parentElement?.tagName === "OL")
+    ) {
+      return {
+        container,
+        units: [{ type: "list-item", node: li, list: li.parentElement, isChecklist: false }],
+        range
+      };
+    }
+
+    let direct = range.startContainer;
+    while (direct && direct.parentNode !== container) {
+      direct = direct.parentNode;
+    }
+
+    if (!direct || direct.parentNode !== container) {
+      return { container, units: [], range };
+    }
+
+    if (direct.nodeType === 1 && (direct.tagName === "HR" || direct.classList.contains("explanation-block"))) {
+      return { container, units: [], range };
+    }
+
+    if (isTopLevelBlockElement(direct)) {
+      return { container, units: [{ type: "block", node: direct, isChecklist: false }], range };
+    }
+
+    const runNodes = [];
+    let cur = direct;
+    while (
+      cur.previousSibling &&
+      !isTopLevelBlockElement(cur.previousSibling) &&
+      cur.previousSibling.nodeName !== "BR"
+    ) {
+      cur = cur.previousSibling;
+    }
+    while (cur && !isTopLevelBlockElement(cur) && cur.nodeName !== "BR") {
+      runNodes.push(cur);
+      cur = cur.nextSibling;
+    }
+    const trailingBr = cur && cur.nodeName === "BR" ? cur : null;
+    return {
+      container,
+      units: [{ type: "inline-run", nodes: runNodes, trailingBr, isChecklist: false }],
+      range
+    };
+  }
+
+  const units = [];
+  const children = Array.from(container.childNodes);
+  let i = 0;
+
+  while (i < children.length) {
+    const child = children[i];
+
+    if (child.nodeType === 1 && (child.tagName === "HR" || child.classList.contains("explanation-block"))) {
+      i++;
+      continue;
+    }
+
+    if (child.nodeType === 1 && (child.tagName === "UL" || child.tagName === "OL")) {
+      if (doesRangeOverlapNode(range, child)) {
+        Array.from(child.children).forEach((li) => {
+          if (li.tagName === "LI" && doesRangeOverlapNode(range, li)) {
+            units.push({ type: "list-item", node: li, list: child, isChecklist: false });
+          }
+        });
+      }
+      i++;
+      continue;
+    }
+
+    if (isTopLevelBlockElement(child)) {
+      if (doesRangeOverlapNode(range, child)) {
+        units.push({
+          type: "block",
+          node: child,
+          isChecklist: child.classList.contains("checklist-item")
+        });
+      }
+      i++;
+      continue;
+    }
+
+    const runNodes = [];
+    while (i < children.length && !isTopLevelBlockElement(children[i]) && children[i].nodeName !== "BR") {
+      runNodes.push(children[i]);
+      i++;
+    }
+    let trailingBr = null;
+    if (i < children.length && children[i].nodeName === "BR") {
+      trailingBr = children[i];
+      i++;
+    }
+
+    const overlapsRun =
+      runNodes.some((n) => doesRangeOverlapNode(range, n)) ||
+      (trailingBr && runNodes.length === 0 && doesRangeOverlapNode(range, trailingBr));
+
+    const hasMeaningfulContent = runNodes.some(
+      (n) => (n.textContent || "").replace(/\u200B/g, "").trim() !== ""
+    );
+
+    if (overlapsRun && (hasMeaningfulContent || trailingBr)) {
+      units.push({ type: "inline-run", nodes: runNodes, trailingBr, isChecklist: false });
+    }
+  }
+
+  return { container, units, range };
+}
+
+function toggleChecklistAtSelection() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
   pushHistorySnapshot(body);
   restoreSelection();
-  const sel = window.getSelection();
-  const row = createChecklistNode("", false);
 
-  if (sel && sel.rangeCount > 0 && body.contains(sel.anchorNode)) {
-    let anchorBlock = sel.anchorNode;
-    while (anchorBlock && anchorBlock.parentNode !== body) {
-      anchorBlock = anchorBlock.parentNode;
-    }
+  const { container, units, range } = getSelectedChecklistUnits(body);
 
-    if (anchorBlock && anchorBlock.parentNode === body) {
-      anchorBlock.after(row);
-    } else {
-      body.appendChild(row);
-    }
-  } else {
-    body.appendChild(row);
+  // Empty editor or caret outside convertible lines -> insert a fresh checklist item
+  if (units.length === 0) {
+    const row = createChecklistNode("", false);
+    container.appendChild(row);
+    placeCaretInside(row.querySelector(".checklist-text"), false);
+    pushHistorySnapshot(body);
+    updateToolbarIndicators();
+    scheduleSave();
+    return;
   }
 
-  placeCaretInside(row.querySelector(".checklist-text"), false);
+  const wasCollapsed = !range || range.collapsed;
+  const allAreChecklists = units.every((u) => u.isChecklist);
+  const resultNodes = [];
+
+  if (allAreChecklists) {
+    // Convert all selected checklist items back to normal lines
+    units.forEach((unit) => {
+      const textEl = unit.node.querySelector(".checklist-text");
+      const line = document.createElement("div");
+      const html = textEl ? textEl.innerHTML.trim() : "";
+      line.innerHTML = html || "<br>";
+      unit.node.replaceWith(line);
+      resultNodes.push(line);
+    });
+  } else {
+    // Convert selected non-checklist lines into checklists (keep existing checklists intact)
+    const processedLists = new Set();
+    const selectedLiSet = new Set(
+      units.filter((u) => u.type === "list-item").map((u) => u.node)
+    );
+
+    units.forEach((unit) => {
+      if (unit.type === "list-item") {
+        if (processedLists.has(unit.list)) return;
+        processedLists.add(unit.list);
+
+        const frag = document.createDocumentFragment();
+        let pendingList = null;
+
+        Array.from(unit.list.children).forEach((li) => {
+          if (li.tagName === "LI" && selectedLiSet.has(li)) {
+            pendingList = null;
+            const row = createChecklistNode("", false, li.innerHTML);
+            frag.appendChild(row);
+            resultNodes.push(row);
+          } else {
+            if (!pendingList) {
+              pendingList = document.createElement(unit.list.tagName.toLowerCase());
+              frag.appendChild(pendingList);
+            }
+            pendingList.appendChild(li);
+          }
+        });
+
+        unit.list.replaceWith(frag);
+      } else if (unit.type === "block") {
+        if (unit.isChecklist) {
+          resultNodes.push(unit.node);
+        } else {
+          const row = createChecklistNode("", false, unit.node.innerHTML);
+          unit.node.replaceWith(row);
+          resultNodes.push(row);
+        }
+      } else if (unit.type === "inline-run") {
+        const temp = document.createElement("div");
+        unit.nodes.forEach((n) => temp.appendChild(n.cloneNode(true)));
+        const row = createChecklistNode("", false, temp.innerHTML);
+        const anchor = unit.nodes[0] || unit.trailingBr;
+        if (anchor) {
+          anchor.before(row);
+        }
+        unit.nodes.forEach((n) => n.remove());
+        if (unit.trailingBr) unit.trailingBr.remove();
+        resultNodes.push(row);
+      }
+    });
+  }
+
+  // Restore caret or re-select converted lines so indicator updates & second click toggles right back
+  if (resultNodes.length > 0) {
+    const getTextTarget = (node) =>
+      node.classList?.contains("checklist-item")
+        ? node.querySelector(".checklist-text") || node
+        : node;
+
+    if (wasCollapsed) {
+      const target = getTextTarget(resultNodes[0]);
+      const isEmpty = target.textContent.replace(/\u200B/g, "").trim() === "";
+      placeCaretInside(target, !isEmpty);
+    } else {
+      const firstTarget = getTextTarget(resultNodes[0]);
+      const lastTarget = getTextTarget(resultNodes[resultNodes.length - 1]);
+      const newRange = document.createRange();
+      newRange.setStart(firstTarget, 0);
+      newRange.setEnd(lastTarget, lastTarget.childNodes.length);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+    }
+  }
+
   pushHistorySnapshot(body);
+  updateToolbarIndicators();
   scheduleSave();
 }
 
@@ -1660,10 +1969,10 @@ function attachEditorEvents() {
       return;
     }
 
-    if (e.target.closest("#insert-checklist-btn")) {
+  if (e.target.closest("#insert-checklist-btn")) {
       closePopovers();
       saveSelection();
-      insertChecklistAtCursor();
+      toggleChecklistAtSelection();
       return;
     }
 
