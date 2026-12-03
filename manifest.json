@@ -4,7 +4,7 @@
   "description": "Private, offline-first folders and rich notes",
   "start_url": "./index.html",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "background_color": "#0f172a",
   "theme_color": "#1e293b",
   "icons": [
