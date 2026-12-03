@@ -162,6 +162,273 @@ function sanitizeHtml(html) {
   return temp.innerHTML;
 }
 
+function parseRgbColor(colorStr) {
+  const normalized = normalizeColor(colorStr);
+  if (!normalized) return null;
+  const match = normalized.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)/);
+  if (!match) return null;
+  return {
+    r: Number(match[1]),
+    g: Number(match[2]),
+    b: Number(match[3]),
+    a: match[4] !== undefined ? Number(match[4]) : 1,
+    css: normalized
+  };
+}
+
+function shouldKeepPastedTextColor(rawColor) {
+  const rgb = parseRgbColor(rawColor);
+  if (!rgb || rgb.a < 0.1) return null;
+  if (TEXT_COLORS.some((c) => c.value !== "default" && normalizeColor(c.value) === rgb.css)) {
+    return rgb.css;
+  }
+  const max = Math.max(rgb.r, rgb.g, rgb.b);
+  const min = Math.min(rgb.r, rgb.g, rgb.b);
+  // Strip neutral black/grey/white webpage body text so Light & Dark Mode stay readable
+  if (max - min < 32 || max < 65 || min > 215) return null;
+  return rgb.css;
+}
+
+function shouldKeepPastedBgColor(rawBg) {
+  const rgb = parseRgbColor(rawBg);
+  if (!rgb || rgb.a < 0.1) return null;
+  if (HIGHLIGHT_COLORS.some((c) => c.value !== "transparent" && normalizeColor(c.value) === rgb.css)) {
+    return rgb.css;
+  }
+  const max = Math.max(rgb.r, rgb.g, rgb.b);
+  const min = Math.min(rgb.r, rgb.g, rgb.b);
+  // Strip white/grey/dark webpage containers; keep actual highlight colours
+  if (max - min < 28 || max < 85) return null;
+  return rgb.css;
+}
+
+function sanitizePastedHtml(rawHtml) {
+  const doc = new DOMParser().parseFromString(rawHtml, "text/html");
+  const DROP_TAGS = new Set([
+    "SCRIPT", "STYLE", "META", "LINK", "TITLE", "NOSCRIPT",
+    "IFRAME", "OBJECT", "EMBED", "SVG", "CANVAS", "HEAD", "IMG", "INPUT", "BUTTON"
+  ]);
+  const WRAPPER_BLOCKS = new Set([
+    "DIV", "SECTION", "ARTICLE", "MAIN", "HEADER", "FOOTER", "NAV", "TABLE", "TBODY", "THEAD", "TFOOT"
+  ]);
+  const BLOCK_RESULT_TAGS = new Set(["DIV", "P", "H1", "H2", "UL", "OL", "LI", "HR"]);
+
+  function extractInlineStyles(el, isMark = false) {
+    const style = {};
+    const fw = el.style?.fontWeight || "";
+    if (fw === "bold" || fw === "bolder" || Number(fw) >= 600) {
+      style.fontWeight = "700";
+    }
+    if (el.style?.fontStyle === "italic") {
+      style.fontStyle = "italic";
+    }
+    const dec = el.style?.textDecorationLine || el.style?.textDecoration || "";
+    const decParts = [];
+    if (dec.includes("underline")) decParts.push("underline");
+    if (dec.includes("line-through")) decParts.push("line-through");
+    if (decParts.length) style.textDecoration = decParts.join(" ");
+
+    const keptColor = shouldKeepPastedTextColor(el.style?.color || el.getAttribute("color"));
+    if (keptColor) style.color = keptColor;
+
+    const keptBg =
+      shouldKeepPastedBgColor(el.style?.backgroundColor) || (isMark ? "#fef08a" : null);
+    if (keptBg) style.backgroundColor = keptBg;
+
+    return style;
+  }
+
+  function applyStyles(target, styles) {
+    Object.entries(styles).forEach(([k, v]) => {
+      target.style[k] = v;
+    });
+  }
+
+  function cleanChildren(parent) {
+    const frag = document.createDocumentFragment();
+    Array.from(parent.childNodes).forEach((child) => {
+      const cleaned = cleanNode(child);
+      if (cleaned) frag.appendChild(cleaned);
+    });
+    return frag;
+  }
+
+  function cleanNode(node) {
+    if (node.nodeType === 3) {
+      return document.createTextNode(node.nodeValue.replace(/\u200B/g, ""));
+    }
+    if (node.nodeType !== 1) return null;
+
+    const tag = node.tagName;
+
+    // Preserve NoteVault's own checklists & explanation blocks when copying between notes
+    if (node.classList?.contains("checklist-item")) {
+      const box = node.querySelector(".checklist-box");
+      const checked = Boolean(box?.checked || box?.hasAttribute("checked"));
+      const textEl = node.querySelector(".checklist-text");
+      const holder = document.createElement("div");
+      if (textEl) holder.appendChild(cleanChildren(textEl));
+      return createChecklistNode("", checked, holder.innerHTML);
+    }
+
+    if (node.classList?.contains("explanation-block")) {
+      const expBody = node.querySelector(".explanation-body");
+      const holder = document.createElement("div");
+      if (expBody) holder.appendChild(cleanChildren(expBody));
+      return createExplanationNode(holder.innerHTML, false);
+    }
+
+    if (DROP_TAGS.has(tag)) return null;
+    if (tag === "BR") return document.createElement("br");
+    if (tag === "HR") return document.createElement("hr");
+
+    // Unwrap Google Docs' fake outer <b style="font-weight:normal">
+    if ((tag === "B" || tag === "STRONG") && node.style?.fontWeight === "normal") {
+      return cleanChildren(node);
+    }
+
+    const children = cleanChildren(node);
+
+    // Flatten redundant wrapper containers that only hold other blocks
+    if (WRAPPER_BLOCKS.has(tag)) {
+      const meaningful = Array.from(children.childNodes).filter(
+        (n) => !(n.nodeType === 3 && !n.nodeValue.trim())
+      );
+      if (
+        meaningful.length > 0 &&
+        meaningful.every((n) => n.nodeType === 1 && BLOCK_RESULT_TAGS.has(n.tagName))
+      ) {
+        return children;
+      }
+    }
+
+    if (tag === "H1") {
+      const el = document.createElement("h1");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "H2" || tag === "H3") {
+      const el = document.createElement("h2");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "H4" || tag === "H5" || tag === "H6") {
+      const div = document.createElement("div");
+      const strong = document.createElement("strong");
+      applyStyles(strong, extractInlineStyles(node));
+      strong.appendChild(children);
+      div.appendChild(strong);
+      return div;
+    }
+
+    if (tag === "UL" || tag === "OL" || tag === "LI") {
+      const el = document.createElement(tag.toLowerCase());
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "P" || tag === "DIV" || tag === "BLOCKQUOTE" || tag === "PRE" || tag === "TR") {
+      const div = document.createElement("div");
+      applyStyles(div, extractInlineStyles(node));
+      div.appendChild(children);
+      return div;
+    }
+
+    if (tag === "TD" || tag === "TH") {
+      const frag = document.createDocumentFragment();
+      if (tag === "TH") {
+        const strong = document.createElement("strong");
+        strong.appendChild(children);
+        frag.appendChild(strong);
+      } else {
+        frag.appendChild(children);
+      }
+      if (node.nextElementSibling) {
+        frag.appendChild(document.createTextNode("  "));
+      }
+      return frag;
+    }
+
+    if (tag === "B" || tag === "STRONG") {
+      const el = document.createElement("strong");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "I" || tag === "EM") {
+      const el = document.createElement("em");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "U") {
+      const el = document.createElement("u");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "S" || tag === "STRIKE" || tag === "DEL") {
+      const el = document.createElement("s");
+      applyStyles(el, extractInlineStyles(node));
+      el.appendChild(children);
+      return el;
+    }
+
+    if (tag === "A") {
+      const href = node.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(href)) {
+        const a = document.createElement("a");
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        applyStyles(a, extractInlineStyles(node));
+        a.appendChild(children);
+        return a;
+      }
+      return children;
+    }
+
+    // Inline elements (SPAN, FONT, MARK, CODE, etc.): keep only real styles, otherwise unwrap
+    const styles = extractInlineStyles(node, tag === "MARK");
+    if (Object.keys(styles).length > 0) {
+      const span = document.createElement("span");
+      applyStyles(span, styles);
+      span.appendChild(children);
+      return span;
+    }
+
+    return children;
+  }
+
+  const out = document.createElement("div");
+  out.appendChild(cleanChildren(doc.body));
+
+  // If a single plain paragraph/div was pasted, unwrap it so pasting inline doesn't split the line
+  const meaningfulChildren = Array.from(out.childNodes).filter(
+    (n) => !(n.nodeType === 3 && !n.nodeValue.trim())
+  );
+  if (
+    meaningfulChildren.length === 1 &&
+    meaningfulChildren[0].nodeType === 1 &&
+    meaningfulChildren[0].tagName === "DIV" &&
+    !meaningfulChildren[0].classList.contains("checklist-item") &&
+    !meaningfulChildren[0].classList.contains("explanation-block") &&
+    !meaningfulChildren[0].getAttribute("style")
+  ) {
+    return sanitizeHtml(meaningfulChildren[0].innerHTML);
+  }
+
+  return sanitizeHtml(out.innerHTML);
+}
+
 function extractPlainText(bodyEl) {
   const clone = bodyEl.cloneNode(true);
   clone.querySelectorAll(".explanation-header").forEach((el) => el.remove());
@@ -2022,12 +2289,27 @@ function attachEditorEvents() {
     if (!isEditMode) return;
     e.preventDefault();
     pushHistorySnapshot(bodyEl);
-    if (hasAnyActiveFormat()) {
-      ensureCaretMatchesActiveFormat(bodyEl);
+
+    const rawHtml = e.clipboardData?.getData("text/html") || "";
+    const cleanedHtml = rawHtml ? sanitizePastedHtml(rawHtml) : "";
+
+    if (cleanedHtml && cleanedHtml.trim()) {
+      document.execCommand("insertHTML", false, cleanedHtml);
+      syncCheckboxesFromAttributes(bodyEl);
+      bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
+        expBody.setAttribute("contenteditable", "true");
+      });
+    } else {
+      if (hasAnyActiveFormat()) {
+        ensureCaretMatchesActiveFormat(bodyEl);
+      }
+      const text = e.clipboardData?.getData("text/plain") || "";
+      document.execCommand("insertText", false, text);
     }
-    const text = e.clipboardData?.getData("text/plain") || "";
-    document.execCommand("insertText", false, text);
+
     pushHistorySnapshot(bodyEl);
+    updateToolbarIndicators();
+    scheduleSave();
   });
 
   toolbar.addEventListener("click", (e) => {
