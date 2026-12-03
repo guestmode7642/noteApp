@@ -2323,7 +2323,7 @@ export function openNoteInEditor(noteOrStub) {
   activePopover = null;
   resetActiveFormat();
   renderEditorShell(liveNote);
-
+}
 export async function closeEditor({ notify = true } = {}) {
   if (isDirty && currentNoteId) {
     await persistNoteNow();
