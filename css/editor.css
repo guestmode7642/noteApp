@@ -9,11 +9,16 @@
 }
 
 .editor-header {
+  position: sticky;
+  top: var(--topbar-height, 70px);
+  z-index: 9;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 7px;
   padding: 10px 10px;
+  background: var(--surface);
+  border-radius: var(--radius) var(--radius) 0 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -49,7 +54,7 @@
 /* Sticky Formatting Toolbar */
 .editor-toolbar {
   position: sticky;
-  top: var(--topbar-height, 70px);
+  top: calc(var(--topbar-height, 70px) + var(--editor-header-height, 56px) - 1px);
   z-index: 8;
   display: flex;
   flex-wrap: wrap;
@@ -273,6 +278,7 @@
   .editor-header {
     flex-wrap: wrap;
     padding: 10px 12px;
+    border-radius: 0;
   }
 }
 .highlight-indicator {

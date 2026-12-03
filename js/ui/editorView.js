@@ -39,6 +39,7 @@ let isDirty = false;
 let savedRange = null;
 let activePopover = null; // "text" | "highlight" | null
 let onCloseCallback = null;
+let editorHeaderObserver = null;
 
 // Custom Undo / Redo history per open note
 let undoStack = [];
@@ -1563,6 +1564,29 @@ function updateHeaderActionButtons() {
   }
 }
 
+function syncEditorHeaderHeight() {
+  const header = document.querySelector("#editor-shell .editor-header");
+  if (!header) return;
+  const h = header.getBoundingClientRect().height;
+  if (h > 0) {
+    document.documentElement.style.setProperty("--editor-header-height", `${h}px`);
+  }
+}
+
+function observeEditorHeaderHeight() {
+  if (editorHeaderObserver) {
+    editorHeaderObserver.disconnect();
+    editorHeaderObserver = null;
+  }
+  const header = document.querySelector("#editor-shell .editor-header");
+  if (!header) return;
+  syncEditorHeaderHeight();
+  if (typeof ResizeObserver !== "undefined") {
+    editorHeaderObserver = new ResizeObserver(syncEditorHeaderHeight);
+    editorHeaderObserver.observe(header);
+  }
+}
+
 function renderEditorShell(note) {
   const container = document.getElementById("editor-view");
 
@@ -1694,6 +1718,7 @@ function renderEditorShell(note) {
   resetHistory(bodyEl);
   attachEditorEvents();
   applyEditModeUI(isEditMode);
+  observeEditorHeaderHeight();
   updateToolbarIndicators();
 }
 
@@ -2327,6 +2352,10 @@ export function openNoteInEditor(noteOrStub) {
 export async function closeEditor({ notify = true } = {}) {
   if (isDirty && currentNoteId) {
     await persistNoteNow();
+  }
+  if (editorHeaderObserver) {
+    editorHeaderObserver.disconnect();
+    editorHeaderObserver = null;
   }
   currentNoteId = null;
   isEditMode = false;
