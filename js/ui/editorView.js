@@ -314,11 +314,14 @@ function sanitizePastedHtml(rawHtml) {
       return createChecklistNode("", checked, holder.innerHTML);
     }
 
-    if (node.classList?.contains("explanation-block")) {
+   if (node.classList?.contains("explanation-block")) {
       const expBody = node.querySelector(".explanation-body");
+      const rawLabel = (node.querySelector(".explanation-label")?.textContent || "")
+        .replace(/^ⓘ\s*/, "")
+        .trim();
       const holder = document.createElement("div");
       if (expBody) holder.appendChild(cleanChildren(expBody));
-      return createExplanationNode(holder.innerHTML, false);
+      return createExplanationNode(holder.innerHTML, false, rawLabel || "Explanation");
     }
 
     if (DROP_TAGS.has(tag)) return null;
@@ -474,7 +477,18 @@ function sanitizePastedHtml(rawHtml) {
 
 function extractPlainText(bodyEl) {
   const clone = bodyEl.cloneNode(true);
-  clone.querySelectorAll(".explanation-header").forEach((el) => el.remove());
+  clone.querySelectorAll(".explanation-header").forEach((el) => {
+    const lbl = (el.querySelector(".explanation-label")?.textContent || "")
+      .replace(/^ⓘ\s*/, "")
+      .trim();
+    if (lbl && lbl.toLowerCase() !== "explanation") {
+      const div = document.createElement("div");
+      div.textContent = lbl;
+      el.replaceWith(div);
+    } else {
+      el.remove();
+    }
+  });
   clone.querySelectorAll(".checklist-item").forEach((item) => {
     const box = item.querySelector(".checklist-box");
     const mark = box?.hasAttribute("checked") ? "☑ " : "☐ ";
@@ -659,6 +673,7 @@ function restoreHistorySnapshot(bodyEl, snap) {
     applyNoteFontSize(bodyEl, currentNoteFontSize);
     bodyEl.innerHTML = snap.html;
     syncCheckboxesFromAttributes(bodyEl);
+    normalizeExplanationHeaders(bodyEl);
     bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
       expBody.setAttribute("contenteditable", String(isEditMode));
     });
@@ -1931,7 +1946,9 @@ function insertDividerAtCursor() {
   finish();
 }
 
-function createExplanationNode(html = "", collapsed = false) {
+function createExplanationNode(html = "", collapsed = false, labelText = "Explanation") {
+  const safeLabel = (labelText || "").replace(/^ⓘ\s*/, "").trim() || "Explanation";
+
   const block = document.createElement("div");
   block.className = `explanation-block${collapsed ? " is-collapsed" : ""}`;
   block.setAttribute("data-collapsed", String(collapsed));
@@ -1941,7 +1958,8 @@ function createExplanationNode(html = "", collapsed = false) {
   header.setAttribute("contenteditable", "false");
   header.innerHTML = `
     <span class="explanation-toggle-icon">${collapsed ? "▸" : "▾"}</span>
-    <span class="explanation-label">ⓘ Explanation</span>
+    <span class="explanation-icon">ⓘ</span>
+    <span class="explanation-label" contenteditable="${isEditMode}" data-placeholder="Explanation">${escapeHtml(safeLabel)}</span>
     <button type="button" class="explanation-remove-btn" title="Remove explanation" aria-label="Remove explanation">✕</button>
   `;
 
@@ -1960,6 +1978,31 @@ function createExplanationNode(html = "", collapsed = false) {
   return block;
 }
 
+function normalizeExplanationHeaders(bodyEl) {
+  bodyEl.querySelectorAll(".explanation-block").forEach((block) => {
+    const header = block.querySelector(".explanation-header");
+    if (!header) return;
+    const label = header.querySelector(".explanation-label");
+    if (!label) return;
+
+    // Upgrade older notes where "ⓘ" was inside .explanation-label
+    if (!header.querySelector(".explanation-icon")) {
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "explanation-icon";
+      iconSpan.textContent = "ⓘ";
+      label.before(iconSpan);
+      const cleaned = (label.textContent || "").replace(/^ⓘ\s*/, "").trim();
+      label.textContent = cleaned || "Explanation";
+    }
+
+    label.setAttribute("data-placeholder", "Explanation");
+    label.setAttribute("contenteditable", String(isEditMode));
+    if (!(label.textContent || "").replace(/\u200B/g, "").trim()) {
+      label.textContent = "Explanation";
+    }
+  });
+}
+
 function toggleExplanationBlock(block, forceState) {
   if (!block) return;
   const currentlyCollapsed = block.classList.contains("is-collapsed");
@@ -1973,11 +2016,16 @@ function toggleExplanationBlock(block, forceState) {
 }
 
 function syncExplanationBlocks(bodyEl, collapsedState) {
+  normalizeExplanationHeaders(bodyEl);
   bodyEl.querySelectorAll(".explanation-block").forEach((block) => {
     toggleExplanationBlock(block, collapsedState);
     const expBody = block.querySelector(".explanation-body");
     if (expBody) {
       expBody.setAttribute("contenteditable", String(isEditMode));
+    }
+    const label = block.querySelector(".explanation-label");
+    if (label) {
+      label.setAttribute("contenteditable", String(isEditMode));
     }
   });
 }
@@ -2083,11 +2131,17 @@ async function persistNoteNow() {
 
   const title = titleEl.value.trim() || "Untitled note";
   const saveClone = bodyEl.cloneNode(true);
-  saveClone.querySelectorAll(".explanation-block").forEach((block) => {
+    saveClone.querySelectorAll(".explanation-block").forEach((block) => {
     block.classList.add("is-collapsed");
     block.setAttribute("data-collapsed", "true");
     const icon = block.querySelector(".explanation-toggle-icon");
     if (icon) icon.textContent = "▸";
+    const label = block.querySelector(".explanation-label");
+    if (label) {
+      const cleaned = (label.textContent || "").replace(/\u200B/g, "").replace(/\s+/g, " ").trim();
+      label.textContent = cleaned || "Explanation";
+      label.setAttribute("contenteditable", "false");
+    }
     const expBody = block.querySelector(".explanation-body");
     if (expBody) expBody.setAttribute("contenteditable", "false");
   });
@@ -2154,6 +2208,7 @@ function applyEditModeUI(focusBody = false) {
   if (!isEditMode) {
     syncExplanationBlocks(bodyEl, true);
   } else {
+    normalizeExplanationHeaders(bodyEl);
     bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
       expBody.setAttribute("contenteditable", "true");
     });
@@ -2360,6 +2415,7 @@ function renderEditorShell(note) {
   applyNoteFontSize(bodyEl, currentNoteFontSize);
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
+  normalizeExplanationHeaders(bodyEl);
   resetHistory(bodyEl);
   renderCustomSwatches("custom-text-swatches", "text-color-divider", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
   renderCustomSwatches("custom-highlight-swatches", "highlight-color-divider", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
@@ -2508,8 +2564,58 @@ function attachEditorEvents() {
     persistNoteNow();
   });
 
+  bodyEl.addEventListener("focusout", (e) => {
+    if (!isEditMode) return;
+    const label = e.target?.closest?.(".explanation-label");
+    if (!label) return;
+    const cleaned = (label.textContent || "").replace(/\u200B/g, "").replace(/\s+/g, " ").trim();
+    const nextText = cleaned || "Explanation";
+    if (label.textContent !== nextText) {
+      label.textContent = nextText;
+      scheduleSave();
+    }
+  });
+
   bodyEl.addEventListener("keydown", (e) => {
     if (!isEditMode) return;
+
+    const selForLabel = window.getSelection();
+    const labelAnchor = selForLabel?.rangeCount ? selForLabel.anchorNode : null;
+    const activeLabel = (
+      labelAnchor?.nodeType === 3 ? labelAnchor.parentElement : labelAnchor
+    )?.closest?.(".explanation-label");
+
+    if (activeLabel) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const cleaned = (activeLabel.textContent || "").replace(/\u200B/g, "").replace(/\s+/g, " ").trim();
+        activeLabel.textContent = cleaned || "Explanation";
+        const expBlock = activeLabel.closest(".explanation-block");
+        if (expBlock) {
+          toggleExplanationBlock(expBlock, false);
+          const expBody = expBlock.querySelector(".explanation-body");
+          if (expBody) placeCaretInside(expBody, false);
+        }
+        pushHistorySnapshot(bodyEl);
+        scheduleSave();
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        activeLabel.blur();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "b" || k === "i" || k === "u") {
+          e.preventDefault();
+          return;
+        }
+      }
+      return;
+    }
+
+    // Keep Ctrl/Cmd + B / I / U synced with toolbar indicators & sticky state
 
     // Keep Ctrl/Cmd + B / I / U synced with toolbar indicators & sticky state
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -2751,12 +2857,26 @@ function attachEditorEvents() {
     e.preventDefault();
     pushHistorySnapshot(bodyEl);
 
+    const sel = window.getSelection();
+    const pasteLabel = sel?.rangeCount
+      ? (sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode)?.closest?.(".explanation-label")
+      : null;
+
+    if (pasteLabel) {
+      const text = (e.clipboardData?.getData("text/plain") || "").replace(/\s+/g, " ");
+      document.execCommand("insertText", false, text);
+      pushHistorySnapshot(bodyEl);
+      scheduleSave();
+      return;
+    }
+
     const rawHtml = e.clipboardData?.getData("text/html") || "";
     const cleanedHtml = rawHtml ? sanitizePastedHtml(rawHtml) : "";
 
     if (cleanedHtml && cleanedHtml.trim()) {
       document.execCommand("insertHTML", false, cleanedHtml);
       syncCheckboxesFromAttributes(bodyEl);
+      normalizeExplanationHeaders(bodyEl);
       bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
         expBody.setAttribute("contenteditable", "true");
       });
@@ -2921,6 +3041,9 @@ function attachEditorEvents() {
 
     const expHeader = e.target.closest(".explanation-header");
     if (expHeader) {
+      if (isEditMode && e.target.closest(".explanation-label")) {
+        return;
+      }
       e.preventDefault();
       toggleExplanationBlock(expHeader.closest(".explanation-block"));
       return;

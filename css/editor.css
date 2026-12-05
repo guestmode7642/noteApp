@@ -399,13 +399,50 @@
   font-size: 0.85rem;
   width: 12px;
   text-align: center;
+  flex-shrink: 0;
+}
+
+.explanation-icon {
+  flex-shrink: 0;
 }
 
 .explanation-label {
-  flex: 1;
+  flex: 0 1 auto;
+  min-width: 48px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px dashed transparent;
+  outline: none;
+  word-break: break-word;
+}
+
+.editor-shell:not(.is-read-mode) .explanation-label {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.editor-shell:not(.is-read-mode) .explanation-label:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.editor-shell:not(.is-read-mode) .explanation-label:focus {
+  border-color: var(--primary);
+  background: var(--input-bg);
+  color: var(--text);
+}
+
+.explanation-label:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.7;
+  pointer-events: none;
 }
 
 .explanation-remove-btn {
+  margin-left: auto;
+  flex-shrink: 0;
   background: transparent;
   border: none;
   color: var(--text-muted);
