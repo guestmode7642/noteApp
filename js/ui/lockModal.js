@@ -31,11 +31,16 @@ export async function hashPin(pin) {
 
 async function saveLockHash(type, itemId, lockHash) {
   const uid = store.user.uid;
-  if (type === "folder") {
-    await setFolderLock(uid, itemId, lockHash);
-  } else {
-    await setNoteLock(uid, itemId, lockHash);
+  const writePromise =
+    type === "folder"
+      ? setFolderLock(uid, itemId, lockHash)
+      : setNoteLock(uid, itemId, lockHash);
+
+  if (!navigator.onLine) {
+    writePromise.catch((err) => console.error("Offline lock sync error:", err));
+    return;
   }
+  await writePromise;
 }
 
 function getItemLabel(item, type) {

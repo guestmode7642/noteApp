@@ -111,16 +111,26 @@ export async function permanentlyDeleteFolder(uid, folderId, allFolders, allNote
   }
 
   const notesToDelete = allNotes.filter((n) => folderIdsToDelete.has(n.folderId));
-  const batch = writeBatch(db);
+  const refsToDelete = [];
 
   folderIdsToDelete.forEach((id) => {
-    batch.delete(doc(db, "users", uid, "folders", id));
+    refsToDelete.push(doc(db, "users", uid, "folders", id));
   });
   notesToDelete.forEach((n) => {
-    batch.delete(doc(db, "users", uid, "notes", n.id));
+    refsToDelete.push(doc(db, "users", uid, "notes", n.id));
   });
 
-  await batch.commit();
+  const BATCH_LIMIT = 450;
+  for (let i = 0; i < refsToDelete.length; i += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    refsToDelete.slice(i, i + BATCH_LIMIT).forEach((ref) => batch.delete(ref));
+    const commitPromise = batch.commit();
+    if (!navigator.onLine) {
+      commitPromise.catch((err) => console.error("Offline delete sync error:", err));
+    } else {
+      await commitPromise;
+    }
+  }
 }
 
 export async function setFolderLock(uid, folderId, lockHash) {

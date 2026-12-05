@@ -1,4 +1,4 @@
-import { store } from "../state/store.js";
+import { store, subscribe } from "../state/store.js";
 import { updateNoteContent, togglePinNote, trashNote } from "../services/noteService.js";
 import { openManageLockModal } from "./lockModal.js";
 
@@ -7,6 +7,41 @@ const CUSTOM_HIGHLIGHT_COLORS_KEY = "nv_custom_highlight_colors";
 const MAX_CUSTOM_COLORS = 20;
 
 const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "LI", "BLOCKQUOTE"]);
+const MAX_HISTORY = 100;
+const DEFAULT_FONT_SIZE = 16;
+const MIN_FONT_SIZE = 12;
+const MAX_FONT_SIZE = 40;
+const FONT_SIZE_STEP = 2;
+
+const colorProbeEl = document.createElement("span");
+
+let currentNoteId = null;
+let currentNoteFontSize = DEFAULT_FONT_SIZE;
+let isEditMode = false;
+let saveTimer = null;
+let isDirty = false;
+let savedRange = null;
+let activePopover = null; // "text" | "highlight" | null
+let onCloseCallback = null;
+let editorHeaderObserver = null;
+let preserveFormatOnNextLine = false;
+
+// Custom Undo / Redo history per open note
+let undoStack = [];
+let redoStack = [];
+let historyTimer = null;
+let isApplyingHistory = false;
+let hasUnsnapshottedEdit = false;
+
+// Sticky inline formatting for the currently open note
+let activeFormat = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikeThrough: false,
+  foreColor: null,
+  hiliteColor: null
+};
 
 function loadCustomColors(storageKey) {
   try {
@@ -61,45 +96,6 @@ function renderCustomSwatches(containerId, dividerId, storageKey, attrName) {
   container.scrollLeft = 0;
 }
 
-function getContrastTextColor(colorStr) {
-  const rgb = parseRgbColor(colorStr);
-  if (!rgb) return "#1c2430";
-  const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
-  return luminance > 0.55 ? "#1c2430" : "#ffffff";
-}
-const MAX_HISTORY = 100;
-const DEFAULT_FONT_SIZE = 16;
-const MIN_FONT_SIZE = 12;
-const MAX_FONT_SIZE = 40;
-const FONT_SIZE_STEP = 2;
-
-let currentNoteId = null;
-let currentNoteFontSize = DEFAULT_FONT_SIZE;
-let isEditMode = false;
-let saveTimer = null;
-let isDirty = false;
-let savedRange = null;
-let activePopover = null; // "text" | "highlight" | null
-let onCloseCallback = null;
-let editorHeaderObserver = null;
-
-// Custom Undo / Redo history per open note
-let undoStack = [];
-let redoStack = [];
-let historyTimer = null;
-let isApplyingHistory = false;
-let hasUnsnapshottedEdit = false;
-
-// Sticky inline formatting for the currently open note
-let activeFormat = {
-  bold: false,
-  italic: false,
-  underline: false,
-  strikeThrough: false,
-  foreColor: null,
-  hiliteColor: null
-};
-
 function resetActiveFormat() {
   activeFormat = {
     bold: false,
@@ -126,13 +122,34 @@ function normalizeColor(val) {
   if (!val || val === "default" || val === "transparent" || val === "var(--text)") {
     return null;
   }
-  const probe = document.createElement("span");
-  probe.style.color = val;
-  const parsed = probe.style.color;
+  colorProbeEl.style.color = "";
+  colorProbeEl.style.color = val;
+  const parsed = colorProbeEl.style.color;
   if (!parsed || parsed === "rgba(0, 0, 0, 0)" || parsed === "transparent") {
     return null;
   }
   return parsed.toLowerCase();
+}
+
+function parseRgbColor(colorStr) {
+  const normalized = normalizeColor(colorStr);
+  if (!normalized) return null;
+  const match = normalized.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)/);
+  if (!match) return null;
+  return {
+    r: Number(match[1]),
+    g: Number(match[2]),
+    b: Number(match[3]),
+    a: match[4] !== undefined ? Number(match[4]) : 1,
+    css: normalized
+  };
+}
+
+function getContrastTextColor(colorStr) {
+  const rgb = parseRgbColor(colorStr);
+  if (!rgb) return "#1c2430";
+  const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  return luminance > 0.55 ? "#1c2430" : "#ffffff";
 }
 
 function escapeHtml(str = "") {
@@ -173,6 +190,51 @@ function restoreSelection() {
   }
 }
 
+function isSelectionInsideExplanationLabel(bodyEl) {
+  const sel = window.getSelection();
+  if (!bodyEl || !sel || sel.rangeCount === 0 || !bodyEl.contains(sel.anchorNode)) {
+    return false;
+  }
+  const el = sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+  return Boolean(el?.closest(".explanation-label"));
+}
+
+function getFirstSelectedElement(range, bodyEl) {
+  if (!range || !bodyEl) return null;
+  if (!range.collapsed) {
+    const root =
+      range.commonAncestorContainer.nodeType === 3
+        ? range.commonAncestorContainer.parentElement || bodyEl
+        : range.commonAncestorContainer;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!bodyEl.contains(node)) continue;
+      if (!range.intersectsNode(node)) continue;
+      if (range.endContainer === node && range.endOffset === 0) continue;
+      if (range.startContainer === node && range.startOffset >= node.nodeValue.length) continue;
+      if (node.nodeValue.replace(/\u200B/g, "").length === 0) continue;
+      return node.parentElement;
+    }
+  }
+  const start = range.startContainer;
+  if (start.nodeType === 3) return start.parentElement;
+  const child = start.childNodes[range.startOffset];
+  if (child) {
+    return child.nodeType === 3 ? child.parentElement : child;
+  }
+  return start;
+}
+
+function flattenNestedHeadings(root) {
+  let nested;
+  while ((nested = root.querySelector("h1 h1, h1 h2, h2 h1, h2 h2"))) {
+    const frag = document.createDocumentFragment();
+    while (nested.firstChild) frag.appendChild(nested.firstChild);
+    nested.replaceWith(frag);
+  }
+}
+
 function stripZeroWidthNodes(root) {
   root.querySelectorAll(".nv-fmt").forEach((span) => {
     const cleaned = (span.textContent || "").replace(/\u200B/g, "");
@@ -201,22 +263,9 @@ function sanitizeHtml(html) {
       }
     }
   });
+  flattenNestedHeadings(temp);
   stripZeroWidthNodes(temp);
   return temp.innerHTML;
-}
-
-function parseRgbColor(colorStr) {
-  const normalized = normalizeColor(colorStr);
-  if (!normalized) return null;
-  const match = normalized.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\s*\)/);
-  if (!match) return null;
-  return {
-    r: Number(match[1]),
-    g: Number(match[2]),
-    b: Number(match[3]),
-    a: match[4] !== undefined ? Number(match[4]) : 1,
-    css: normalized
-  };
 }
 
 function shouldKeepPastedTextColor(rawColor) {
@@ -245,7 +294,7 @@ function shouldKeepPastedBgColor(rawBg) {
   return rgb.css;
 }
 
-function sanitizePastedHtml(rawHtml) {
+function sanitizePastedHtml(rawHtml, { insideHeading = false } = {}) {
   const doc = new DOMParser().parseFromString(rawHtml, "text/html");
   const DROP_TAGS = new Set([
     "SCRIPT", "STYLE", "META", "LINK", "TITLE", "NOSCRIPT",
@@ -314,7 +363,7 @@ function sanitizePastedHtml(rawHtml) {
       return createChecklistNode("", checked, holder.innerHTML);
     }
 
-   if (node.classList?.contains("explanation-block")) {
+    if (node.classList?.contains("explanation-block")) {
       const expBody = node.querySelector(".explanation-body");
       const rawLabel = (node.querySelector(".explanation-label")?.textContent || "")
         .replace(/^ⓘ\s*/, "")
@@ -457,19 +506,23 @@ function sanitizePastedHtml(rawHtml) {
   const out = document.createElement("div");
   out.appendChild(cleanChildren(doc.body));
 
-  // If a single plain paragraph/div was pasted, unwrap it so pasting inline doesn't split the line
+  // Unwrap a single plain DIV, or a single H1/H2 when pasting inside an existing heading
   const meaningfulChildren = Array.from(out.childNodes).filter(
     (n) => !(n.nodeType === 3 && !n.nodeValue.trim())
   );
-  if (
-    meaningfulChildren.length === 1 &&
-    meaningfulChildren[0].nodeType === 1 &&
-    meaningfulChildren[0].tagName === "DIV" &&
-    !meaningfulChildren[0].classList.contains("checklist-item") &&
-    !meaningfulChildren[0].classList.contains("explanation-block") &&
-    !meaningfulChildren[0].getAttribute("style")
-  ) {
-    return sanitizeHtml(meaningfulChildren[0].innerHTML);
+  if (meaningfulChildren.length === 1 && meaningfulChildren[0].nodeType === 1) {
+    const onlyEl = meaningfulChildren[0];
+    const isPlainDiv =
+      onlyEl.tagName === "DIV" &&
+      !onlyEl.classList.contains("checklist-item") &&
+      !onlyEl.classList.contains("explanation-block") &&
+      !onlyEl.getAttribute("style");
+    const isHeadingIntoHeading =
+      insideHeading && (onlyEl.tagName === "H1" || onlyEl.tagName === "H2");
+
+    if (isPlainDiv || isHeadingIntoHeading) {
+      return sanitizeHtml(onlyEl.innerHTML);
+    }
   }
 
   return sanitizeHtml(out.innerHTML);
@@ -512,6 +565,19 @@ function getCleanBodyHtml(bodyEl) {
   return clone.innerHTML;
 }
 
+function isEditableTextNodeForHistory(node) {
+  const parent = node.parentElement;
+  if (!parent) return true;
+  if (
+    parent.closest(".explanation-toggle-icon") ||
+    parent.closest(".explanation-icon") ||
+    parent.closest(".explanation-remove-btn")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function getCaretCharacterOffset(bodyEl) {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || !bodyEl.contains(sel.anchorNode)) {
@@ -521,10 +587,9 @@ function getCaretCharacterOffset(bodyEl) {
   const range = sel.getRangeAt(0);
   const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (node.parentElement?.closest(".explanation-header")) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
+      return isEditableTextNodeForHistory(node)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT;
     }
   });
 
@@ -542,7 +607,9 @@ function getCaretCharacterOffset(bodyEl) {
   pre.selectNodeContents(bodyEl);
   pre.setEnd(range.startContainer, range.startOffset);
   const frag = pre.cloneContents();
-  frag.querySelectorAll?.(".explanation-header").forEach((el) => el.remove());
+  frag
+    .querySelectorAll?.(".explanation-toggle-icon, .explanation-icon, .explanation-remove-btn")
+    .forEach((el) => el.remove());
   return (frag.textContent || "").replace(/\u200B/g, "").length;
 }
 
@@ -554,10 +621,9 @@ function setCaretCharacterOffset(bodyEl, targetOffset) {
 
   const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (node.parentElement?.closest(".explanation-header")) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
+      return isEditableTextNodeForHistory(node)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_REJECT;
     }
   });
 
@@ -684,6 +750,8 @@ function restoreHistorySnapshot(bodyEl, snap) {
   }
 
   hasUnsnapshottedEdit = false;
+  saveSelection();
+  syncActiveFormatFromSelection(bodyEl);
   updateHistoryButtons();
   updateToolbarIndicators();
   scheduleSave();
@@ -835,6 +903,23 @@ function getCaretEffectiveStyle(startEl, bodyEl) {
     foreColor: state.foreColor === undefined ? null : state.foreColor,
     hiliteColor: state.hiliteColor === undefined ? null : state.hiliteColor
   };
+}
+
+function syncActiveFormatFromSelection(bodyEl) {
+  if (!bodyEl || !isEditMode || preserveFormatOnNextLine || isApplyingHistory) return;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !bodyEl.contains(sel.anchorNode)) return;
+
+  const targetEl = getFirstSelectedElement(sel.getRangeAt(0), bodyEl);
+  if (!targetEl || targetEl.closest(".explanation-header")) return;
+
+  const effective = getCaretEffectiveStyle(targetEl, bodyEl);
+  activeFormat.bold = effective.bold;
+  activeFormat.italic = effective.italic;
+  activeFormat.underline = effective.underline;
+  activeFormat.strikeThrough = effective.strikeThrough;
+  activeFormat.foreColor = effective.foreColor;
+  activeFormat.hiliteColor = effective.hiliteColor;
 }
 
 function applyActiveFormatStylesToSpan(span) {
@@ -1031,7 +1116,7 @@ function updateToolbarIndicators() {
   let inOl = false;
 
   if (sel && sel.rangeCount > 0 && bodyEl.contains(sel.anchorNode)) {
-    const el = sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+    const el = getFirstSelectedElement(sel.getRangeAt(0), bodyEl);
     if (el?.closest("h1")) blockTag = "H1";
     else if (el?.closest("h2")) blockTag = "H2";
     inUl = Boolean(el?.closest("ul"));
@@ -1082,11 +1167,7 @@ function getActiveFontSize(bodyEl) {
     bodyEl.contains(sel.anchorNode) &&
     bodyEl.contains(sel.focusNode)
   ) {
-    const range = sel.getRangeAt(0);
-    const el =
-      range.startContainer.nodeType === 3
-        ? range.startContainer.parentElement
-        : range.startContainer;
+    const el = getFirstSelectedElement(sel.getRangeAt(0), bodyEl);
     if (el && bodyEl.contains(el)) {
       const computed = parseFloat(window.getComputedStyle(el).fontSize);
       if (!Number.isNaN(computed)) {
@@ -1097,9 +1178,51 @@ function getActiveFontSize(bodyEl) {
   return currentNoteFontSize;
 }
 
+function selectNodesContents(nodes) {
+  const valid = nodes.filter((n) => n && n.isConnected);
+  if (valid.length === 0) return;
+
+  const first = valid[0];
+  const last = valid[valid.length - 1];
+  const newRange = document.createRange();
+
+  if (first.nodeType === 3) {
+    newRange.setStart(first, 0);
+  } else {
+    const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+    const firstText = walker.nextNode();
+    if (firstText) {
+      newRange.setStart(firstText, 0);
+    } else {
+      newRange.setStart(first, 0);
+    }
+  }
+
+  if (last.nodeType === 3) {
+    newRange.setEnd(last, last.nodeValue.length);
+  } else {
+    const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
+    let lastText = null;
+    let t;
+    while ((t = walker.nextNode())) lastText = t;
+    if (lastText) {
+      newRange.setEnd(lastText, lastText.nodeValue.length);
+    } else {
+      newRange.setEnd(last, last.childNodes.length);
+    }
+  }
+
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(newRange);
+}
+
 function adjustTextSize(delta) {
   const bodyEl = document.getElementById("editor-body");
   if (!bodyEl || !isEditMode) return;
+
+  restoreSelection();
+  if (isSelectionInsideExplanationLabel(bodyEl)) return;
 
   const sel = window.getSelection();
   const hasSelection =
@@ -1129,6 +1252,11 @@ function adjustTextSize(delta) {
             child.removeAttribute("style");
           }
         }
+        if (child.classList.contains("nv-fs") && !child.getAttribute("style")) {
+          const frag = document.createDocumentFragment();
+          while (child.firstChild) frag.appendChild(child.firstChild);
+          child.replaceWith(frag);
+        }
       });
 
       if (delta === 0 && !fontEl.parentElement?.closest(".nv-fs")) {
@@ -1149,32 +1277,38 @@ function adjustTextSize(delta) {
       fontEl.replaceWith(span);
 
       const parent = span.parentElement;
+      const parentMeaningful = parent
+        ? Array.from(parent.childNodes).filter(
+            (n) => !(n.nodeType === 3 && n.nodeValue.replace(/\u200B/g, "") === "")
+          )
+        : [];
       if (
         parent &&
         parent.classList.contains("nv-fs") &&
-        parent.childNodes.length === 1 &&
-        parent.firstChild === span
+        parentMeaningful.length === 1 &&
+        parentMeaningful[0] === span
       ) {
-        parent.style.fontSize = span.style.fontSize;
-        while (span.firstChild) {
-          parent.appendChild(span.firstChild);
+        if (delta === 0) {
+          const children = Array.from(span.childNodes);
+          const frag = document.createDocumentFragment();
+          children.forEach((n) => frag.appendChild(n));
+          parent.replaceWith(frag);
+          selectionNodes.push(...children);
+        } else {
+          parent.style.fontSize = span.style.fontSize;
+          while (span.firstChild) {
+            parent.appendChild(span.firstChild);
+          }
+          span.remove();
+          selectionNodes.push(parent);
         }
-        span.remove();
-        selectionNodes.push(parent);
       } else {
         selectionNodes.push(span);
       }
     });
 
-    const validNodes = selectionNodes.filter((n) => n && n.isConnected);
-    if (validNodes.length > 0) {
-      const newRange = document.createRange();
-      newRange.setStartBefore(validNodes[0]);
-      newRange.setEndAfter(validNodes[validNodes.length - 1]);
-      sel.removeAllRanges();
-      sel.addRange(newRange);
-    }
-
+    selectNodesContents(selectionNodes);
+    saveSelection();
     pushHistorySnapshot(bodyEl);
     updateToolbarIndicators();
     scheduleSave();
@@ -1211,8 +1345,9 @@ function toggleInlineFormat(cmd) {
   if (!bodyEl || !isEditMode) return;
 
   if (!bodyEl.contains(document.activeElement)) {
-    bodyEl.focus();
+    restoreSelection();
   }
+  if (isSelectionInsideExplanationLabel(bodyEl)) return;
 
   const sel = window.getSelection();
   const hasSelection =
@@ -1220,14 +1355,16 @@ function toggleInlineFormat(cmd) {
 
   if (hasSelection) {
     pushHistorySnapshot(bodyEl);
-    const nextState = !document.queryCommandState(cmd);
+    const nextState = !activeFormat[cmd];
     activeFormat[cmd] = nextState;
     document.execCommand("styleWithCSS", false, true);
     document.execCommand(cmd, false, null);
+    saveSelection();
     pushHistorySnapshot(bodyEl);
   } else {
     activeFormat[cmd] = !activeFormat[cmd];
     ensureCaretMatchesActiveFormat(bodyEl);
+    saveSelection();
   }
 
   updateToolbarIndicators();
@@ -1335,6 +1472,10 @@ function getSelectedChecklistUnits(bodyEl) {
     range.endContainer.nodeType === 3
       ? range.endContainer.parentElement
       : range.endContainer;
+
+  if (startEl?.closest(".explanation-header") || endEl?.closest(".explanation-header")) {
+    return { container: bodyEl, units: [], range };
+  }
 
   const startExp = startEl?.closest(".explanation-body");
   const endExp = endEl?.closest(".explanation-body");
@@ -1488,8 +1629,10 @@ function toggleChecklistAtSelection() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
-  pushHistorySnapshot(body);
   restoreSelection();
+  if (isSelectionInsideExplanationLabel(body)) return;
+
+  pushHistorySnapshot(body);
 
   const { container, units, range } = getSelectedChecklistUnits(body);
 
@@ -1498,6 +1641,7 @@ function toggleChecklistAtSelection() {
     const row = createChecklistNode("", false);
     container.appendChild(row);
     placeCaretInside(row.querySelector(".checklist-text"), false);
+    saveSelection();
     pushHistorySnapshot(body);
     updateToolbarIndicators();
     scheduleSave();
@@ -1595,6 +1739,7 @@ function toggleChecklistAtSelection() {
     }
   }
 
+  saveSelection();
   pushHistorySnapshot(body);
   updateToolbarIndicators();
   scheduleSave();
@@ -1653,6 +1798,19 @@ function trimEdgeForDivider(parent, side) {
   }
 }
 
+function findNextBrAfterCaret(containerEl, collapsedRange) {
+  const brs = Array.from(containerEl.querySelectorAll("br"));
+  for (const br of brs) {
+    const brRange = document.createRange();
+    brRange.setStartBefore(br);
+    brRange.collapse(true);
+    if (collapsedRange.compareBoundaryPoints(Range.START_TO_START, brRange) <= 0) {
+      return br;
+    }
+  }
+  return null;
+}
+
 function placeCaretAfterDivider(hr) {
   const next = hr.nextSibling;
 
@@ -1697,8 +1855,10 @@ function insertDividerAtCursor() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
-  pushHistorySnapshot(body);
   restoreSelection();
+  if (isSelectionInsideExplanationLabel(body)) return;
+
+  pushHistorySnapshot(body);
   const sel = window.getSelection();
   const hr = document.createElement("hr");
 
@@ -1706,6 +1866,8 @@ function insertDividerAtCursor() {
     placeCaretAfterDivider(hr);
     pushHistorySnapshot(body);
     saveSelection();
+    syncActiveFormatFromSelection(body);
+    updateToolbarIndicators();
     scheduleSave();
   };
 
@@ -2034,23 +2196,35 @@ function insertExplanationAtCursor() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
 
-  pushHistorySnapshot(body);
   restoreSelection();
+  if (isSelectionInsideExplanationLabel(body)) return;
+
+  pushHistorySnapshot(body);
   const sel = window.getSelection();
   const block = createExplanationNode("", false);
   const nextLine = document.createElement("div");
   nextLine.innerHTML = "<br>";
 
+  const finish = () => {
+    placeCaretInside(block.querySelector(".explanation-body"), false);
+    saveSelection();
+    pushHistorySnapshot(body);
+    syncActiveFormatFromSelection(body);
+    updateToolbarIndicators();
+    scheduleSave();
+  };
+
   if (sel && sel.rangeCount > 0 && body.contains(sel.anchorNode)) {
-    const rawNode = sel.anchorNode;
+    const range = sel.getRangeAt(0).cloneRange();
+    if (!range.collapsed) range.collapse(false);
+
+    const rawNode = range.startContainer;
     const el = rawNode.nodeType === 3 ? rawNode.parentElement : rawNode;
 
     const existingExp = el?.closest(".explanation-block");
     if (existingExp && existingExp.parentNode === body) {
       existingExp.after(block, nextLine);
-      placeCaretInside(block.querySelector(".explanation-body"), false);
-      pushHistorySnapshot(body);
-      scheduleSave();
+      finish();
       return;
     }
 
@@ -2073,9 +2247,7 @@ function insertExplanationAtCursor() {
         list.after(block, nextLine);
       }
 
-      placeCaretInside(block.querySelector(".explanation-body"), false);
-      pushHistorySnapshot(body);
-      scheduleSave();
+      finish();
       return;
     }
 
@@ -2085,13 +2257,54 @@ function insertExplanationAtCursor() {
     }
 
     if (anchorBlock && anchorBlock.parentNode === body) {
-      if (anchorBlock.nodeType === 3) {
-        const wrapper = document.createElement("div");
-        anchorBlock.replaceWith(wrapper);
-        wrapper.appendChild(anchorBlock);
-        anchorBlock = wrapper;
+      // Bare text / inline run directly inside body -> wrap only the current line up to <br>
+      if (!isTopLevelBlockElement(anchorBlock)) {
+        const runNodes = [];
+        let cur = anchorBlock;
+        while (
+          cur.previousSibling &&
+          !isTopLevelBlockElement(cur.previousSibling) &&
+          cur.previousSibling.nodeName !== "BR"
+        ) {
+          cur = cur.previousSibling;
+        }
+        while (cur && !isTopLevelBlockElement(cur) && cur.nodeName !== "BR") {
+          runNodes.push(cur);
+          cur = cur.nextSibling;
+        }
+        const trailingBr = cur && cur.nodeName === "BR" ? cur : null;
+
+        if (runNodes.length > 0) {
+          const wrapper = document.createElement("div");
+          runNodes[0].before(wrapper);
+          runNodes.forEach((n) => wrapper.appendChild(n));
+          if (trailingBr) trailingBr.remove();
+          anchorBlock = wrapper;
+        }
       }
-      if (anchorBlock.nextElementSibling && anchorBlock.nextElementSibling.innerHTML === "<br>") {
+
+      // Split multi-line <br>-separated blocks right after the current line
+      if (anchorBlock.nodeType === 1 && BLOCK_TAGS.has(anchorBlock.tagName)) {
+        const nextBr = findNextBrAfterCaret(anchorBlock, range);
+        if (nextBr) {
+          const afterRange = document.createRange();
+          afterRange.setStartAfter(nextBr);
+          afterRange.setEnd(anchorBlock, anchorBlock.childNodes.length);
+          const afterFrag = afterRange.extractContents();
+          nextBr.remove();
+
+          trimEdgeForDivider(afterFrag, "start");
+          if (nodeHasMeaningfulContent(afterFrag)) {
+            const afterBlock = document.createElement(anchorBlock.tagName.toLowerCase());
+            afterBlock.appendChild(afterFrag);
+            anchorBlock.after(block, afterBlock);
+            finish();
+            return;
+          }
+        }
+      }
+
+      if (anchorBlock.nextSibling) {
         anchorBlock.after(block);
       } else {
         anchorBlock.after(block, nextLine);
@@ -2103,9 +2316,7 @@ function insertExplanationAtCursor() {
     body.append(block, nextLine);
   }
 
-  placeCaretInside(block.querySelector(".explanation-body"), false);
-  pushHistorySnapshot(body);
-  scheduleSave();
+  finish();
 }
 
 function syncCheckboxesFromAttributes(bodyEl) {
@@ -2131,7 +2342,7 @@ async function persistNoteNow() {
 
   const title = titleEl.value.trim() || "Untitled note";
   const saveClone = bodyEl.cloneNode(true);
-    saveClone.querySelectorAll(".explanation-block").forEach((block) => {
+  saveClone.querySelectorAll(".explanation-block").forEach((block) => {
     block.classList.add("is-collapsed");
     block.setAttribute("data-collapsed", "true");
     const icon = block.querySelector(".explanation-toggle-icon");
@@ -2223,6 +2434,8 @@ function applyEditModeUI(focusBody = false) {
     if (focusBody) {
       bodyEl.focus();
       placeCaretInside(bodyEl, true);
+      saveSelection();
+      syncActiveFormatFromSelection(bodyEl);
     }
     updateHistoryButtons();
     updateToolbarIndicators();
@@ -2271,6 +2484,27 @@ function observeEditorHeaderHeight() {
     editorHeaderObserver = new ResizeObserver(syncEditorHeaderHeight);
     editorHeaderObserver.observe(header);
   }
+}
+
+function teardownEditorState() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (editorHeaderObserver) {
+    editorHeaderObserver.disconnect();
+    editorHeaderObserver = null;
+  }
+  currentNoteId = null;
+  isEditMode = false;
+  isDirty = false;
+  savedRange = null;
+  activePopover = null;
+  preserveFormatOnNextLine = false;
+  resetActiveFormat();
+  clearHistory();
+  const container = document.getElementById("editor-view");
+  if (container) container.innerHTML = "";
 }
 
 function renderEditorShell(note) {
@@ -2414,6 +2648,7 @@ function renderEditorShell(note) {
   const bodyEl = document.getElementById("editor-body");
   applyNoteFontSize(bodyEl, currentNoteFontSize);
   bodyEl.innerHTML = note.contentHtml || "";
+  flattenNestedHeadings(bodyEl);
   syncCheckboxesFromAttributes(bodyEl);
   normalizeExplanationHeaders(bodyEl);
   resetHistory(bodyEl);
@@ -2459,7 +2694,7 @@ function attachEditorEvents() {
   });
 
   bodyEl.addEventListener("compositionstart", () => {
-    if (isEditMode && hasAnyActiveFormat()) {
+    if (isEditMode && hasAnyActiveFormat() && !isSelectionInsideExplanationLabel(bodyEl)) {
       ensureCaretMatchesActiveFormat(bodyEl);
     }
   });
@@ -2477,6 +2712,12 @@ function attachEditorEvents() {
   });
 
   function applyTextColor(val) {
+    restoreSelection();
+    if (isSelectionInsideExplanationLabel(bodyEl)) {
+      closePopovers();
+      return;
+    }
+
     if (val && val !== "default") {
       saveCustomColor(CUSTOM_TEXT_COLORS_KEY, val);
       renderCustomSwatches("custom-text-swatches", "text-color-divider", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
@@ -2484,7 +2725,6 @@ function attachEditorEvents() {
       if (input) input.value = val;
     }
 
-    restoreSelection();
     activeFormat.foreColor = val === "default" ? null : val;
     closePopovers();
 
@@ -2511,6 +2751,12 @@ function attachEditorEvents() {
   }
 
   function applyHighlightColor(val) {
+    restoreSelection();
+    if (isSelectionInsideExplanationLabel(bodyEl)) {
+      closePopovers();
+      return;
+    }
+
     if (val && val !== "transparent") {
       saveCustomColor(CUSTOM_HIGHLIGHT_COLORS_KEY, val);
       renderCustomSwatches("custom-highlight-swatches", "highlight-color-divider", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
@@ -2518,7 +2764,6 @@ function attachEditorEvents() {
       if (input) input.value = val;
     }
 
-    restoreSelection();
     activeFormat.hiliteColor = val === "transparent" ? null : val;
     closePopovers();
 
@@ -2614,8 +2859,6 @@ function attachEditorEvents() {
       }
       return;
     }
-
-    // Keep Ctrl/Cmd + B / I / U synced with toolbar indicators & sticky state
 
     // Keep Ctrl/Cmd + B / I / U synced with toolbar indicators & sticky state
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -2782,14 +3025,24 @@ function attachEditorEvents() {
           }
           placeCaretInside(afterLine, false);
           if (hasAnyActiveFormat()) {
-            requestAnimationFrame(() => ensureCaretMatchesActiveFormat(bodyEl));
+            preserveFormatOnNextLine = true;
+            requestAnimationFrame(() => {
+              preserveFormatOnNextLine = false;
+              ensureCaretMatchesActiveFormat(bodyEl);
+              updateToolbarIndicators();
+            });
           }
           pushHistorySnapshot(bodyEl);
           scheduleSave();
           return;
         }
         if (hasAnyActiveFormat()) {
-          requestAnimationFrame(() => ensureCaretMatchesActiveFormat(bodyEl));
+          preserveFormatOnNextLine = true;
+          requestAnimationFrame(() => {
+            preserveFormatOnNextLine = false;
+            ensureCaretMatchesActiveFormat(bodyEl);
+            updateToolbarIndicators();
+          });
         }
       }
       return;
@@ -2808,30 +3061,42 @@ function attachEditorEvents() {
           checklistRow.replaceWith(normalLine);
           placeCaretInside(normalLine, false);
         } else {
-          const nextRow = createChecklistNode("", false);
+          const range = sel.getRangeAt(0);
+          if (!range.collapsed) range.deleteContents();
+          const afterRange = document.createRange();
+          afterRange.setStart(range.startContainer, range.startOffset);
+          afterRange.setEnd(textEl, textEl.childNodes.length);
+          const afterFrag = afterRange.extractContents();
+          if (!nodeHasMeaningfulContent(textEl)) textEl.innerHTML = "<br>";
+
+          const holder = document.createElement("div");
+          holder.appendChild(afterFrag);
+          const nextRow = createChecklistNode("", false, holder.innerHTML);
           checklistRow.after(nextRow);
           placeCaretInside(nextRow.querySelector(".checklist-text"), false);
         }
         if (hasAnyActiveFormat()) {
-          requestAnimationFrame(() => ensureCaretMatchesActiveFormat(bodyEl));
+          preserveFormatOnNextLine = true;
+          requestAnimationFrame(() => {
+            preserveFormatOnNextLine = false;
+            ensureCaretMatchesActiveFormat(bodyEl);
+            updateToolbarIndicators();
+          });
         }
         pushHistorySnapshot(bodyEl);
         scheduleSave();
-      } else if (
-        e.key === "Backspace" &&
-        textEl &&
-        textEl.textContent.replace(/\u200B/g, "").trim() === ""
-      ) {
+      } else if (e.key === "Backspace" && sel.isCollapsed && textEl && isCaretAtStartOf(sel.getRangeAt(0), textEl)) {
         e.preventDefault();
         pushHistorySnapshot(bodyEl);
+        const isEmpty = textEl.textContent.replace(/\u200B/g, "").trim() === "";
         const prev = checklistRow.previousElementSibling;
-        const normalLine = document.createElement("div");
-        normalLine.innerHTML = "<br>";
-        checklistRow.replaceWith(normalLine);
-        if (prev?.classList.contains("checklist-item")) {
+        if (isEmpty && prev?.classList.contains("checklist-item")) {
+          checklistRow.remove();
           placeCaretInside(prev.querySelector(".checklist-text"), true);
-          normalLine.remove();
         } else {
+          const normalLine = document.createElement("div");
+          normalLine.innerHTML = isEmpty ? "<br>" : textEl.innerHTML;
+          checklistRow.replaceWith(normalLine);
           placeCaretInside(normalLine, false);
         }
         pushHistorySnapshot(bodyEl);
@@ -2844,7 +3109,9 @@ function attachEditorEvents() {
     if (e.key === "Enter") {
       pushHistorySnapshot(bodyEl);
       if (hasAnyActiveFormat()) {
+        preserveFormatOnNextLine = true;
         requestAnimationFrame(() => {
+          preserveFormatOnNextLine = false;
           ensureCaretMatchesActiveFormat(bodyEl);
           updateToolbarIndicators();
         });
@@ -2858,11 +3125,13 @@ function attachEditorEvents() {
     pushHistorySnapshot(bodyEl);
 
     const sel = window.getSelection();
-    const pasteLabel = sel?.rangeCount
-      ? (sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode)?.closest?.(".explanation-label")
+    const anchorEl = sel?.rangeCount
+      ? sel.anchorNode.nodeType === 3
+        ? sel.anchorNode.parentElement
+        : sel.anchorNode
       : null;
 
-    if (pasteLabel) {
+    if (anchorEl?.closest(".explanation-label")) {
       const text = (e.clipboardData?.getData("text/plain") || "").replace(/\s+/g, " ");
       document.execCommand("insertText", false, text);
       pushHistorySnapshot(bodyEl);
@@ -2870,11 +3139,13 @@ function attachEditorEvents() {
       return;
     }
 
+    const insideHeading = Boolean(anchorEl?.closest("h1, h2"));
     const rawHtml = e.clipboardData?.getData("text/html") || "";
-    const cleanedHtml = rawHtml ? sanitizePastedHtml(rawHtml) : "";
+    const cleanedHtml = rawHtml ? sanitizePastedHtml(rawHtml, { insideHeading }) : "";
 
     if (cleanedHtml && cleanedHtml.trim()) {
       document.execCommand("insertHTML", false, cleanedHtml);
+      flattenNestedHeadings(bodyEl);
       syncCheckboxesFromAttributes(bodyEl);
       normalizeExplanationHeaders(bodyEl);
       bodyEl.querySelectorAll(".explanation-body").forEach((expBody) => {
@@ -2888,7 +3159,9 @@ function attachEditorEvents() {
       document.execCommand("insertText", false, text);
     }
 
+    saveSelection();
     pushHistorySnapshot(bodyEl);
+    syncActiveFormatFromSelection(bodyEl);
     updateToolbarIndicators();
     scheduleSave();
   });
@@ -2938,8 +3211,9 @@ function attachEditorEvents() {
       }
 
       if (!bodyEl.contains(document.activeElement)) {
-        bodyEl.focus();
+        restoreSelection();
       }
+      if (isSelectionInsideExplanationLabel(bodyEl)) return;
 
       pushHistorySnapshot(bodyEl);
 
@@ -2954,14 +3228,32 @@ function attachEditorEvents() {
         } else {
           ensureCaretMatchesActiveFormat(bodyEl);
         }
+        saveSelection();
         pushHistorySnapshot(bodyEl);
         updateToolbarIndicators();
         scheduleSave();
         return;
       }
 
-      document.execCommand(cmd, false, val);
+      if (cmd === "formatBlock") {
+        const sel = window.getSelection();
+        const activeEl =
+          sel && sel.rangeCount > 0 && bodyEl.contains(sel.anchorNode)
+            ? getFirstSelectedElement(sel.getRangeAt(0), bodyEl)
+            : null;
+        const alreadySameHeading =
+          (val === "H1" && Boolean(activeEl?.closest("h1"))) ||
+          (val === "H2" && Boolean(activeEl?.closest("h2")));
+        const targetTag = val === "P" || alreadySameHeading ? "DIV" : val;
+        document.execCommand("formatBlock", false, targetTag);
+        flattenNestedHeadings(bodyEl);
+      } else {
+        document.execCommand(cmd, false, val);
+      }
+
+      saveSelection();
       pushHistorySnapshot(bodyEl);
+      syncActiveFormatFromSelection(bodyEl);
       updateToolbarIndicators();
       scheduleSave();
       return;
@@ -3001,7 +3293,7 @@ function attachEditorEvents() {
       return;
     }
 
-  if (e.target.closest("#insert-checklist-btn")) {
+    if (e.target.closest("#insert-checklist-btn")) {
       closePopovers();
       saveSelection();
       toggleChecklistAtSelection();
@@ -3025,6 +3317,7 @@ function attachEditorEvents() {
   bodyEl.addEventListener("click", (e) => {
     closePopovers();
     if (isEditMode) {
+      syncActiveFormatFromSelection(bodyEl);
       updateToolbarIndicators();
     }
 
@@ -3089,8 +3382,12 @@ function attachEditorEvents() {
   document.getElementById("editor-pin-btn").addEventListener("click", async () => {
     const note = getCurrentNote();
     if (!note) return;
-    await togglePinNote(store.user.uid, note.id, note.isPinned);
-    setTimeout(updateHeaderActionButtons, 80);
+    const writePromise = togglePinNote(store.user.uid, note.id, note.isPinned);
+    if (!navigator.onLine) {
+      writePromise.catch((err) => console.error("Offline pin error:", err));
+      return;
+    }
+    await writePromise;
   });
 
   document.getElementById("editor-lock-btn").addEventListener("click", () => {
@@ -3098,21 +3395,22 @@ function attachEditorEvents() {
     if (!note) return;
     openManageLockModal({
       item: note,
-      type: "note",
-      onChanged: () => setTimeout(updateHeaderActionButtons, 80)
+      type: "note"
     });
   });
 
   document.getElementById("editor-trash-btn").addEventListener("click", async () => {
     const note = getCurrentNote();
     if (!note) return;
-    if (saveTimer) clearTimeout(saveTimer);
-    isDirty = false;
-    await trashNote(store.user.uid, note.id);
-    currentNoteId = null;
-    isEditMode = false;
-    resetActiveFormat();
-    clearHistory();
+    const uid = store.user.uid;
+    const noteId = note.id;
+    teardownEditorState();
+    const writePromise = trashNote(uid, noteId);
+    if (!navigator.onLine) {
+      writePromise.catch((err) => console.error("Offline trash error:", err));
+    } else {
+      await writePromise;
+    }
     if (onCloseCallback) onCloseCallback();
   });
 }
@@ -3120,9 +3418,29 @@ function attachEditorEvents() {
 export function initEditorView({ onClose }) {
   onCloseCallback = onClose;
 
-  // Global Undo/Redo shortcuts while editing a note (title input keeps native undo)
+  // Keep Pin & Lock header buttons live-synced with Firestore/store updates
+  subscribe(() => {
+    if (currentNoteId) {
+      updateHeaderActionButtons();
+    }
+  });
+
+  // Close open colour popovers when tapping outside them
+  document.addEventListener("click", (e) => {
+    if (activePopover && !e.target.closest(".picker-wrap")) {
+      closePopovers();
+    }
+  });
+
+  // Global Undo/Redo & Escape shortcuts while editing a note (title input keeps native undo)
   document.addEventListener("keydown", (e) => {
     if (!isEditMode || !currentNoteId) return;
+
+    if (e.key === "Escape" && activePopover) {
+      closePopovers();
+      return;
+    }
+
     const activeEl = document.activeElement;
     if (activeEl?.id === "editor-title" || activeEl?.closest("#modal-root")) return;
 
@@ -3138,15 +3456,22 @@ export function initEditorView({ onClose }) {
     }
   });
 
-document.addEventListener("selectionchange", () => {
-    if (isEditMode && currentNoteId) {
-      saveSelection();
-      updateToolbarIndicators();
-    }
+  document.addEventListener("selectionchange", () => {
+    if (!isEditMode || !currentNoteId) return;
+    const bodyEl = document.getElementById("editor-body");
+    saveSelection();
+    syncActiveFormatFromSelection(bodyEl);
+    updateToolbarIndicators();
   });
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && isDirty && currentNoteId) {
+      persistNoteNow();
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (isDirty && currentNoteId) {
       persistNoteNow();
     }
   });
@@ -3171,22 +3496,15 @@ export function openNoteInEditor(noteOrStub) {
   isDirty = false;
   savedRange = null;
   activePopover = null;
+  preserveFormatOnNextLine = false;
   resetActiveFormat();
   renderEditorShell(liveNote);
 }
+
 export async function closeEditor({ notify = true } = {}) {
   if (isDirty && currentNoteId) {
     await persistNoteNow();
   }
-  if (editorHeaderObserver) {
-    editorHeaderObserver.disconnect();
-    editorHeaderObserver = null;
-  }
-  currentNoteId = null;
-  isEditMode = false;
-  resetActiveFormat();
-  clearHistory();
-  const container = document.getElementById("editor-view");
-  if (container) container.innerHTML = "";
+  teardownEditorState();
   if (notify && onCloseCallback) onCloseCallback();
 }

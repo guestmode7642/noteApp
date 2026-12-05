@@ -5,7 +5,7 @@
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 115px);
+  min-height: calc(100dvh - 115px);
 }
 
 .editor-header {
@@ -252,6 +252,24 @@
   line-height: 1.35;
 }
 
+.editor-body h1 h1,
+.editor-body h1 h2,
+.editor-body h2 h1,
+.editor-body h2 h2 {
+  font-size: 1em;
+  margin: 0;
+  display: inline;
+}
+
+.editor-body p {
+  margin: 0;
+}
+
+.editor-body a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 .editor-body ul,
 .editor-body ol {
   padding-left: 24px;
@@ -316,7 +334,7 @@
     border-radius: 0;
     border-left: none;
     border-right: none;
-    min-height: calc(100vh - 76px);
+    min-height: calc(100dvh - 76px);
   }
   .editor-title-input {
     font-size: 1.3rem;

@@ -299,7 +299,11 @@ function renderCardHtml(item, type, isTrashView) {
 
 function renderWorkspace() {
   const container = document.getElementById("home-view");
-  if (!container || !store.user) return;
+  if (!container) return;
+  if (!store.user) {
+    container.innerHTML = "";
+    return;
+  }
 
   const query = store.searchQuery.trim().toLowerCase();
   const isSearching = query.length > 0 && !store.showTrash;
@@ -466,62 +470,71 @@ function renderWorkspace() {
     }
   }
 
-  const searchEl = document.getElementById("workspace-search-input");
-  const isSearchFocused = document.activeElement === searchEl;
-  const cursorPos = isSearchFocused ? searchEl.selectionStart : null;
-
-  container.innerHTML = `
-    <div class="workspace-toolbar">
-      <div class="search-box">
-        <input
-          id="workspace-search-input"
-          type="search"
-          placeholder="Search notes and folders..."
-          value="${escapeHtml(store.searchQuery)}"
-          ${store.showTrash ? "disabled" : ""}
-        />
+  if (!document.getElementById("home-toolbar")) {
+    container.innerHTML = `
+      <div id="home-toolbar" class="workspace-toolbar">
+        <div class="search-box">
+          <input
+            id="workspace-search-input"
+            type="search"
+            placeholder="Search notes and folders..."
+          />
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" id="toggle-view-btn" class="btn btn-ghost btn-pill"></button>
+          <button type="button" id="toggle-trash-btn" class="btn btn-ghost btn-pill">🗑️ Trash</button>
+        </div>
       </div>
-      <div class="toolbar-actions">
-        <button type="button" id="toggle-view-btn" class="btn btn-ghost btn-pill">
-          ${store.viewMode === "grid" ? "☰ List" : "▦ Grid"}
-        </button>
-        <button type="button" id="toggle-trash-btn" class="btn btn-ghost btn-pill ${store.showTrash ? "active" : ""}">
-          🗑️ Trash
-        </button>
-      </div>
-    </div>
+      <div id="home-content"></div>
+    `;
+  }
 
-    ${breadcrumbHtml}
-    ${bodyHtml}
-
-    ${
-      !store.showTrash
-        ? `
-      <div class="fab-wrapper">
-        ${
-          fabOpen
-            ? `
-          <div class="fab-menu">
-            <button type="button" class="fab-option" id="fab-new-folder">📁 New Folder</button>
-            <button type="button" class="fab-option" id="fab-new-note">📝 New Note</button>
-          </div>
-        `
-            : ""
-        }
-        <button type="button" class="fab-main ${fabOpen ? "open" : ""}" id="fab-toggle-btn" aria-label="Create new">+</button>
-      </div>
-    `
-        : ""
+  const searchInput = document.getElementById("workspace-search-input");
+  if (searchInput) {
+    searchInput.disabled = store.showTrash;
+    if (document.activeElement !== searchInput && searchInput.value !== store.searchQuery) {
+      searchInput.value = store.searchQuery;
     }
-  `;
+  }
 
-  if (isSearchFocused) {
-    const newSearchEl = document.getElementById("workspace-search-input");
-    newSearchEl.focus();
-    newSearchEl.setSelectionRange(cursorPos, cursorPos);
+  const viewBtn = document.getElementById("toggle-view-btn");
+  if (viewBtn) {
+    viewBtn.textContent = store.viewMode === "grid" ? "☰ List" : "▦ Grid";
+  }
+
+  const trashBtn = document.getElementById("toggle-trash-btn");
+  if (trashBtn) {
+    trashBtn.classList.toggle("active", store.showTrash);
+  }
+
+  const contentEl = document.getElementById("home-content");
+  if (contentEl) {
+    contentEl.innerHTML = `
+      ${breadcrumbHtml}
+      ${bodyHtml}
+
+      ${
+        !store.showTrash
+          ? `
+        <div class="fab-wrapper">
+          ${
+            fabOpen
+              ? `
+            <div class="fab-menu">
+              <button type="button" class="fab-option" id="fab-new-folder">📁 New Folder</button>
+              <button type="button" class="fab-option" id="fab-new-note">📝 New Note</button>
+            </div>
+          `
+              : ""
+          }
+          <button type="button" class="fab-main ${fabOpen ? "open" : ""}" id="fab-toggle-btn" aria-label="Create new">+</button>
+        </div>
+      `
+          : ""
+      }
+    `;
   }
 }
-
 async function handleAction(action, type, id) {
   const uid = store.user.uid;
   openMenuKey = null;
@@ -534,7 +547,12 @@ async function handleAction(action, type, id) {
   if (!item) return;
 
   if (action === "lock") {
-    openManageLockModal({ item, type });
+    const blocker = getBlockingLock(item, type === "folder");
+    if (blocker && blocker.item.id !== item.id) {
+      runWithUnlockCheck(item, type, () => openManageLockModal({ item, type }));
+    } else {
+      openManageLockModal({ item, type });
+    }
     return;
   }
 
