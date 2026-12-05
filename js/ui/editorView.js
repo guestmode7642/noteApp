@@ -24,7 +24,59 @@ const HIGHLIGHT_COLORS = [
   { label: "Grey", value: "#e2e8f0" }
 ];
 
+const CUSTOM_TEXT_COLORS_KEY = "nv_custom_text_colors";
+const CUSTOM_HIGHLIGHT_COLORS_KEY = "nv_custom_highlight_colors";
+const MAX_CUSTOM_COLORS = 4;
+
 const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "LI", "BLOCKQUOTE"]);
+
+function loadCustomColors(storageKey) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter((c) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)).slice(0, MAX_CUSTOM_COLORS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomColor(storageKey, hexColor) {
+  const hex = (hexColor || "").toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(hex)) return;
+  const presets = storageKey === CUSTOM_TEXT_COLORS_KEY ? TEXT_COLORS : HIGHLIGHT_COLORS;
+  if (presets.some((c) => c.value.toLowerCase() === hex)) return;
+  const existing = loadCustomColors(storageKey).filter((c) => c.toLowerCase() !== hex);
+  existing.unshift(hex);
+  localStorage.setItem(storageKey, JSON.stringify(existing.slice(0, MAX_CUSTOM_COLORS)));
+}
+
+function renderCustomSwatches(containerId, storageKey, attrName) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const colors = loadCustomColors(storageKey);
+  container.classList.toggle("hidden", colors.length === 0);
+  container.innerHTML = colors
+    .map(
+      (hex) => `
+      <button
+        type="button"
+        class="swatch-btn"
+        ${attrName}="${hex}"
+        title="Custom (${hex})"
+        style="background:${hex};"
+      ></button>
+    `
+    )
+    .join("");
+}
+
+function getContrastTextColor(colorStr) {
+  const rgb = parseRgbColor(colorStr);
+  if (!rgb) return "#1c2430";
+  const luminance = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+  return luminance > 0.55 ? "#1c2430" : "#ffffff";
+}
 const MAX_HISTORY = 100;
 const DEFAULT_FONT_SIZE = 16;
 const MIN_FONT_SIZE = 12;
@@ -111,8 +163,9 @@ function setSaveStatus(text) {
 }
 
 function saveSelection() {
+  const body = document.getElementById("editor-body");
   const sel = window.getSelection();
-  if (sel && sel.rangeCount > 0) {
+  if (body && sel && sel.rangeCount > 0 && body.contains(sel.anchorNode)) {
     savedRange = sel.getRangeAt(0).cloneRange();
   }
 }
@@ -123,7 +176,7 @@ function restoreSelection() {
   if (!body.contains(document.activeElement)) {
     body.focus();
   }
-  if (savedRange) {
+  if (savedRange && savedRange.startContainer.isConnected && body.contains(savedRange.startContainer)) {
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(savedRange);
@@ -940,9 +993,12 @@ function updateToolbarIndicators() {
   if (textInd) {
     textInd.style.background = activeFormat.foreColor || "var(--text-muted)";
   }
+  const activeForeNorm = normalizeColor(activeFormat.foreColor);
   toolbar.querySelectorAll("[data-text-color]").forEach((swatch) => {
     const val = swatch.dataset.textColor;
-    const selected = hasTextColor ? val === activeFormat.foreColor : val === "default";
+    const selected = hasTextColor
+      ? normalizeColor(val) === activeForeNorm
+      : val === "default";
     swatch.classList.toggle("selected", selected);
   });
 
@@ -952,12 +1008,15 @@ function updateToolbarIndicators() {
   if (hlBtn) hlBtn.classList.toggle("active", hasHl);
   if (hlInd) {
     hlInd.style.background = activeFormat.hiliteColor || "transparent";
-    hlInd.style.color = hasHl ? "#1c2430" : "var(--text)";
+    hlInd.style.color = hasHl ? getContrastTextColor(activeFormat.hiliteColor) : "var(--text)";
     hlInd.classList.toggle("is-none", !hasHl);
   }
+  const activeHlNorm = normalizeColor(activeFormat.hiliteColor);
   toolbar.querySelectorAll("[data-highlight-color]").forEach((swatch) => {
     const val = swatch.dataset.highlightColor;
-    const selected = hasHl ? val === activeFormat.hiliteColor : val === "transparent";
+    const selected = hasHl
+      ? normalizeColor(val) === activeHlNorm
+      : val === "transparent";
     swatch.classList.toggle("selected", selected);
   });
 
@@ -1536,6 +1595,99 @@ function toggleChecklistAtSelection() {
   scheduleSave();
 }
 
+function nodeHasMeaningfulContent(node) {
+  if (!node) return false;
+  if (node.nodeType === 3) {
+    return node.nodeValue.replace(/\u200B/g, "").length > 0;
+  }
+  if (node.nodeType === 1) {
+    if (node.tagName === "HR" || node.tagName === "IMG" || node.tagName === "INPUT") {
+      return true;
+    }
+    if ((node.textContent || "").replace(/\u200B/g, "").length > 0) {
+      return true;
+    }
+    return Boolean(node.querySelector("img, input, hr"));
+  }
+  if (node.nodeType === 11) {
+    return Array.from(node.childNodes).some((n) => nodeHasMeaningfulContent(n));
+  }
+  return false;
+}
+
+function isEmptyShellNode(node) {
+  if (!node) return false;
+  if (node.nodeType === 3) {
+    return node.nodeValue.replace(/\u200B/g, "").length === 0;
+  }
+  if (node.nodeType === 1) {
+    if (node.tagName === "BR" || node.tagName === "HR" || node.tagName === "IMG" || node.tagName === "INPUT") {
+      return false;
+    }
+    return (
+      (node.textContent || "").replace(/\u200B/g, "").length === 0 &&
+      !node.querySelector("br, img, input, hr")
+    );
+  }
+  return false;
+}
+
+function trimEdgeForDivider(parent, side) {
+  const getEdge = () => (side === "start" ? parent.firstChild : parent.lastChild);
+
+  while (getEdge() && isEmptyShellNode(getEdge())) {
+    getEdge().remove();
+  }
+
+  const edge = getEdge();
+  if (edge && edge.nodeType === 1 && edge.tagName === "BR") {
+    edge.remove();
+    while (getEdge() && isEmptyShellNode(getEdge())) {
+      getEdge().remove();
+    }
+  }
+}
+
+function placeCaretAfterDivider(hr) {
+  const next = hr.nextSibling;
+
+  if (
+    next &&
+    next.nodeType === 1 &&
+    next.tagName !== "HR" &&
+    !next.classList.contains("explanation-block")
+  ) {
+    if (next.classList.contains("checklist-item")) {
+      placeCaretInside(next.querySelector(".checklist-text") || next, false);
+      return;
+    }
+    if (next.tagName === "UL" || next.tagName === "OL") {
+      const firstLi = next.querySelector(":scope > li");
+      if (firstLi) {
+        placeCaretInside(firstLi, false);
+        return;
+      }
+    }
+    placeCaretInside(next, false);
+    return;
+  }
+
+  if (next && next.nodeType === 3 && next.nodeValue.replace(/\u200B/g, "").length > 0) {
+    const r = document.createRange();
+    const sel = window.getSelection();
+    r.setStart(next, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return;
+  }
+
+  const nextLine = document.createElement("div");
+  nextLine.innerHTML = "<br>";
+  hr.after(nextLine);
+  placeCaretInside(nextLine, false);
+}
+
 function insertDividerAtCursor() {
   const body = document.getElementById("editor-body");
   if (!body || !isEditMode) return;
@@ -1544,27 +1696,249 @@ function insertDividerAtCursor() {
   restoreSelection();
   const sel = window.getSelection();
   const hr = document.createElement("hr");
-  const nextLine = document.createElement("div");
-  nextLine.innerHTML = "<br>";
 
-  if (sel && sel.rangeCount > 0 && body.contains(sel.anchorNode)) {
-    let anchorBlock = sel.anchorNode;
-    while (anchorBlock && anchorBlock.parentNode !== body) {
-      anchorBlock = anchorBlock.parentNode;
-    }
+  const finish = () => {
+    placeCaretAfterDivider(hr);
+    pushHistorySnapshot(body);
+    saveSelection();
+    scheduleSave();
+  };
 
-    if (anchorBlock && anchorBlock.parentNode === body) {
-      anchorBlock.after(hr, nextLine);
-    } else {
-      body.append(hr, nextLine);
-    }
-  } else {
-    body.append(hr, nextLine);
+  if (!sel || sel.rangeCount === 0 || !body.contains(sel.anchorNode)) {
+    body.append(hr);
+    finish();
+    return;
   }
 
-  placeCaretInside(nextLine, false);
-  pushHistorySnapshot(body);
-  scheduleSave();
+  const range = sel.getRangeAt(0).cloneRange();
+  if (!range.collapsed) {
+    range.collapse(false);
+  }
+
+  const startEl =
+    range.startContainer.nodeType === 3
+      ? range.startContainer.parentElement
+      : range.startContainer;
+
+  const expBody = startEl?.closest(".explanation-body");
+  const container = expBody && body.contains(expBody) ? expBody : body;
+
+  // Cursor on explanation header -> insert right after that explanation block
+  const expBlock = !expBody ? startEl?.closest(".explanation-block") : null;
+  if (expBlock && expBlock.parentNode === body) {
+    expBlock.after(hr);
+    finish();
+    return;
+  }
+
+  // Checklist item -> split at exact caret position
+  const checklistRow = startEl?.closest(".checklist-item");
+  if (checklistRow && checklistRow.parentNode === container) {
+    const textEl = checklistRow.querySelector(".checklist-text");
+    if (textEl && textEl.contains(range.startContainer)) {
+      const afterRange = document.createRange();
+      afterRange.setStart(range.startContainer, range.startOffset);
+      afterRange.setEnd(textEl, textEl.childNodes.length);
+      const afterFrag = afterRange.extractContents();
+
+      trimEdgeForDivider(textEl, "end");
+      trimEdgeForDivider(afterFrag, "start");
+
+      const hasBefore = nodeHasMeaningfulContent(textEl);
+      const hasAfter = nodeHasMeaningfulContent(afterFrag);
+
+      if (!hasBefore && hasAfter) {
+        textEl.appendChild(afterFrag);
+        checklistRow.before(hr);
+      } else if (hasBefore && hasAfter) {
+        const holder = document.createElement("div");
+        holder.appendChild(afterFrag);
+        const newRow = createChecklistNode("", false, holder.innerHTML);
+        checklistRow.after(hr, newRow);
+      } else {
+        if (!hasBefore) textEl.innerHTML = "<br>";
+        checklistRow.after(hr);
+      }
+    } else {
+      checklistRow.after(hr);
+    }
+    finish();
+    return;
+  }
+
+  // Bullet / numbered list -> split list right at the caret
+  const li = startEl?.closest("li");
+  const list = li?.parentElement;
+  if (li && list && (list.tagName === "UL" || list.tagName === "OL") && list.parentNode === container) {
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(li, li.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+
+    trimEdgeForDivider(li, "end");
+    trimEdgeForDivider(afterFrag, "start");
+
+    const hasBefore = nodeHasMeaningfulContent(li);
+    const hasAfter = nodeHasMeaningfulContent(afterFrag);
+
+    const trailingItems = [];
+    let sibling = li.nextElementSibling;
+    while (sibling) {
+      const next = sibling.nextElementSibling;
+      trailingItems.push(sibling);
+      sibling = next;
+    }
+
+    if (!hasBefore && hasAfter) {
+      li.appendChild(afterFrag);
+      if (!li.previousElementSibling) {
+        list.before(hr);
+      } else {
+        const splitList = document.createElement(list.tagName.toLowerCase());
+        splitList.appendChild(li);
+        trailingItems.forEach((item) => splitList.appendChild(item));
+        list.after(hr, splitList);
+      }
+    } else if (hasBefore && hasAfter) {
+      const newLi = document.createElement("li");
+      newLi.appendChild(afterFrag);
+      const splitList = document.createElement(list.tagName.toLowerCase());
+      splitList.appendChild(newLi);
+      trailingItems.forEach((item) => splitList.appendChild(item));
+      list.after(hr, splitList);
+    } else {
+      if (!hasBefore) li.innerHTML = "<br>";
+      if (trailingItems.length > 0) {
+        const splitList = document.createElement(list.tagName.toLowerCase());
+        trailingItems.forEach((item) => splitList.appendChild(item));
+        list.after(hr, splitList);
+      } else {
+        list.after(hr);
+      }
+    }
+    finish();
+    return;
+  }
+
+  // Caret directly on the container between child nodes
+  if (range.startContainer === container) {
+    const refNode = container.childNodes[range.startOffset] || null;
+    if (refNode) {
+      container.insertBefore(hr, refNode);
+    } else {
+      container.appendChild(hr);
+    }
+    finish();
+    return;
+  }
+
+  let direct = range.startContainer;
+  while (direct && direct.parentNode !== container) {
+    direct = direct.parentNode;
+  }
+
+  if (!direct || direct.parentNode !== container) {
+    container.appendChild(hr);
+    finish();
+    return;
+  }
+
+  // Block element (DIV, P, H1, H2, H3, BLOCKQUOTE) -> split right at caret (handles <br>-separated lines too)
+  if (direct.nodeType === 1 && BLOCK_TAGS.has(direct.tagName)) {
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(direct, direct.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+
+    trimEdgeForDivider(direct, "end");
+    trimEdgeForDivider(afterFrag, "start");
+
+    const hasBefore = nodeHasMeaningfulContent(direct);
+    const hasAfter = nodeHasMeaningfulContent(afterFrag);
+
+    if (!hasBefore && !hasAfter) {
+      direct.replaceWith(hr);
+    } else if (!hasBefore && hasAfter) {
+      direct.innerHTML = "";
+      direct.appendChild(afterFrag);
+      direct.before(hr);
+    } else if (hasBefore && hasAfter) {
+      const hasNestedBlocks = Array.from(afterFrag.childNodes).some((n) =>
+        isTopLevelBlockElement(n)
+      );
+      if (hasNestedBlocks) {
+        direct.after(hr, afterFrag);
+      } else {
+        const afterBlock = document.createElement(direct.tagName.toLowerCase());
+        afterBlock.appendChild(afterFrag);
+        direct.after(hr, afterBlock);
+      }
+    } else {
+      direct.after(hr);
+    }
+    finish();
+    return;
+  }
+
+  // Bare text node or inline element directly inside container
+  if (direct.nodeType === 3) {
+    let insertBeforeNode = null;
+    if (range.startOffset === 0) {
+      insertBeforeNode = direct;
+    } else if (range.startOffset >= direct.nodeValue.length) {
+      insertBeforeNode = direct.nextSibling;
+    } else {
+      insertBeforeNode = direct.splitText(range.startOffset);
+    }
+    if (insertBeforeNode) {
+      container.insertBefore(hr, insertBeforeNode);
+    } else {
+      container.appendChild(hr);
+    }
+  } else if (direct.nodeType === 1 && direct.tagName === "BR") {
+    direct.replaceWith(hr);
+  } else if (direct.nodeType === 1 && direct.tagName !== "HR") {
+    const afterRange = document.createRange();
+    afterRange.setStart(range.startContainer, range.startOffset);
+    afterRange.setEnd(direct, direct.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+
+    trimEdgeForDivider(direct, "end");
+    trimEdgeForDivider(afterFrag, "start");
+
+    const hasBefore = nodeHasMeaningfulContent(direct);
+    const hasAfter = nodeHasMeaningfulContent(afterFrag);
+
+    if (!hasBefore && hasAfter) {
+      direct.innerHTML = "";
+      direct.appendChild(afterFrag);
+      direct.before(hr);
+    } else if (hasBefore && hasAfter) {
+      const afterInline = direct.cloneNode(false);
+      afterInline.appendChild(afterFrag);
+      direct.after(hr, afterInline);
+    } else if (!hasBefore) {
+      direct.replaceWith(hr);
+    } else {
+      direct.after(hr);
+    }
+  } else {
+    direct.after(hr);
+  }
+
+  // Clean up a single boundary <br> when splitting bare <br>-separated lines
+  if (hr.previousSibling?.nodeType === 1 && hr.previousSibling.tagName === "BR") {
+    hr.previousSibling.remove();
+  }
+  if (
+    hr.nextSibling?.nodeType === 1 &&
+    hr.nextSibling.tagName === "BR" &&
+    hr.nextSibling.nextSibling
+  ) {
+    hr.nextSibling.remove();
+  }
+
+  finish();
 }
 
 function createExplanationNode(html = "", collapsed = false) {
@@ -1933,6 +2307,20 @@ function renderEditorShell(note) {
                 >${c.value === "default" ? "✕" : ""}</button>
               `
               ).join("")}
+              <div id="custom-text-swatches" class="custom-swatches hidden"></div>
+              <div class="custom-color-row">
+                <input
+                  type="color"
+                  id="custom-text-color-input"
+                  class="custom-color-input"
+                  value="${loadCustomColors(CUSTOM_TEXT_COLORS_KEY)[0] || "#38bdf8"}"
+                  title="Pick any custom text colour"
+                  aria-label="Pick custom text colour"
+                />
+                <button type="button" id="apply-custom-text-color-btn" class="custom-color-apply-btn">
+                  Custom
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1952,6 +2340,20 @@ function renderEditorShell(note) {
                 >${c.value === "transparent" ? "✕" : ""}</button>
               `
               ).join("")}
+              <div id="custom-highlight-swatches" class="custom-swatches hidden"></div>
+              <div class="custom-color-row">
+                <input
+                  type="color"
+                  id="custom-highlight-color-input"
+                  class="custom-color-input"
+                  value="${loadCustomColors(CUSTOM_HIGHLIGHT_COLORS_KEY)[0] || "#fde047"}"
+                  title="Pick any custom highlight colour"
+                  aria-label="Pick custom highlight colour"
+                />
+                <button type="button" id="apply-custom-highlight-color-btn" class="custom-color-apply-btn">
+                  Custom
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1983,6 +2385,8 @@ function renderEditorShell(note) {
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
   resetHistory(bodyEl);
+  renderCustomSwatches("custom-text-swatches", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
+  renderCustomSwatches("custom-highlight-swatches", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
   attachEditorEvents();
   applyEditModeUI(isEditMode);
   observeEditorHeaderHeight();
@@ -2029,7 +2433,80 @@ function attachEditorEvents() {
   });
 
   toolbar.addEventListener("mousedown", (e) => {
+    if (e.target.closest("input")) {
+      saveSelection();
+      return;
+    }
     e.preventDefault();
+  });
+
+  function applyTextColor(val, isCustom = false) {
+    if (isCustom && val && val !== "default") {
+      saveCustomColor(CUSTOM_TEXT_COLORS_KEY, val);
+      renderCustomSwatches("custom-text-swatches", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
+    }
+
+    restoreSelection();
+    activeFormat.foreColor = val === "default" ? null : val;
+    closePopovers();
+
+    const sel = window.getSelection();
+    const hasSelection =
+      sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
+
+    if (hasSelection) {
+      pushHistorySnapshot(bodyEl);
+      if (val === "default") {
+        clearSelectionTextColor(bodyEl);
+      } else {
+        document.execCommand("styleWithCSS", false, true);
+        document.execCommand("foreColor", false, val);
+      }
+      pushHistorySnapshot(bodyEl);
+    } else {
+      ensureCaretMatchesActiveFormat(bodyEl);
+    }
+
+    saveSelection();
+    updateToolbarIndicators();
+    scheduleSave();
+  }
+
+  function applyHighlightColor(val, isCustom = false) {
+    if (isCustom && val && val !== "transparent") {
+      saveCustomColor(CUSTOM_HIGHLIGHT_COLORS_KEY, val);
+      renderCustomSwatches("custom-highlight-swatches", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
+    }
+
+    restoreSelection();
+    activeFormat.hiliteColor = val === "transparent" ? null : val;
+    closePopovers();
+
+    const sel = window.getSelection();
+    const hasSelection =
+      sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
+
+    if (hasSelection) {
+      pushHistorySnapshot(bodyEl);
+      document.execCommand("styleWithCSS", false, true);
+      document.execCommand("hiliteColor", false, val);
+      pushHistorySnapshot(bodyEl);
+    } else {
+      ensureCaretMatchesActiveFormat(bodyEl);
+    }
+
+    saveSelection();
+    updateToolbarIndicators();
+    scheduleSave();
+  }
+
+  toolbar.addEventListener("change", (e) => {
+    if (!isEditMode) return;
+    if (e.target.id === "custom-text-color-input") {
+      applyTextColor(e.target.value, true);
+    } else if (e.target.id === "custom-highlight-color-input") {
+      applyHighlightColor(e.target.value, true);
+    }
   });
 
   // Checkboxes stay interactive in both Read Mode and Edit Mode
@@ -2408,57 +2885,27 @@ function attachEditorEvents() {
       return;
     }
 
-    const textSwatch = e.target.closest("[data-text-color]");
+  const textSwatch = e.target.closest("[data-text-color]");
     if (textSwatch) {
-      restoreSelection();
-      const val = textSwatch.dataset.textColor;
-      activeFormat.foreColor = val === "default" ? null : val;
-      closePopovers();
+      applyTextColor(textSwatch.dataset.textColor, false);
+      return;
+    }
 
-      const sel = window.getSelection();
-      const hasSelection =
-        sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
-
-      if (hasSelection) {
-        pushHistorySnapshot(bodyEl);
-        if (val === "default") {
-          clearSelectionTextColor(bodyEl);
-        } else {
-          document.execCommand("styleWithCSS", false, true);
-          document.execCommand("foreColor", false, val);
-        }
-        pushHistorySnapshot(bodyEl);
-      } else {
-        ensureCaretMatchesActiveFormat(bodyEl);
-      }
-
-      updateToolbarIndicators();
-      scheduleSave();
+    if (e.target.closest("#apply-custom-text-color-btn")) {
+      const input = document.getElementById("custom-text-color-input");
+      if (input) applyTextColor(input.value, true);
       return;
     }
 
     const hlSwatch = e.target.closest("[data-highlight-color]");
     if (hlSwatch) {
-      restoreSelection();
-      const val = hlSwatch.dataset.highlightColor;
-      activeFormat.hiliteColor = val === "transparent" ? null : val;
-      closePopovers();
+      applyHighlightColor(hlSwatch.dataset.highlightColor, false);
+      return;
+    }
 
-      const sel = window.getSelection();
-      const hasSelection =
-        sel && sel.rangeCount > 0 && !sel.isCollapsed && bodyEl.contains(sel.anchorNode);
-
-      if (hasSelection) {
-        pushHistorySnapshot(bodyEl);
-        document.execCommand("styleWithCSS", false, true);
-        document.execCommand("hiliteColor", false, val);
-        pushHistorySnapshot(bodyEl);
-      } else {
-        ensureCaretMatchesActiveFormat(bodyEl);
-      }
-
-      updateToolbarIndicators();
-      scheduleSave();
+    if (e.target.closest("#apply-custom-highlight-color-btn")) {
+      const input = document.getElementById("custom-highlight-color-input");
+      if (input) applyHighlightColor(input.value, true);
       return;
     }
 
@@ -2596,8 +3043,9 @@ export function initEditorView({ onClose }) {
     }
   });
 
-  document.addEventListener("selectionchange", () => {
+document.addEventListener("selectionchange", () => {
     if (isEditMode && currentNoteId) {
+      saveSelection();
       updateToolbarIndicators();
     }
   });

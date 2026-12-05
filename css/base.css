@@ -27,15 +27,15 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0f172a;
-  --surface: #1e293b;
-  --surface-subtle: #162032;
-  --surface-hover: #293548;
-  --input-bg: #0f172a;
-  --border: #334155;
-  --border-strong: #475569;
-  --text: #f1f5f9;
-  --text-muted: #94a3b8;
+  --bg: #070b14;
+  --surface: #101726;
+  --surface-subtle: #0b111e;
+  --surface-hover: #1a2438;
+  --input-bg: #070b14;
+  --border: #223047;
+  --border-strong: #384b6b;
+  --text: #ffffff;
+  --text-muted: #b0bfd4;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
   --primary-soft: rgba(59, 130, 246, 0.18);
