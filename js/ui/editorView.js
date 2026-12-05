@@ -2,60 +2,49 @@ import { store } from "../state/store.js";
 import { updateNoteContent, togglePinNote, trashNote } from "../services/noteService.js";
 import { openManageLockModal } from "./lockModal.js";
 
-const TEXT_COLORS = [
-  { label: "Default", value: "default" },
-  { label: "Red", value: "#dc2626" },
-  { label: "Orange", value: "#ea580c" },
-  { label: "Green", value: "#15803d" },
-  { label: "Blue", value: "#2563eb" },
-  { label: "Purple", value: "#7c3aed" },
-  { label: "Pink", value: "#db2777" },
-  { label: "Grey", value: "#64748b" }
-];
-
-const HIGHLIGHT_COLORS = [
-  { label: "None", value: "transparent" },
-  { label: "Yellow", value: "#fef08a" },
-  { label: "Green", value: "#bbf7d0" },
-  { label: "Blue", value: "#bfdbfe" },
-  { label: "Pink", value: "#fbcfe8" },
-  { label: "Orange", value: "#fed7aa" },
-  { label: "Purple", value: "#e9d5ff" },
-  { label: "Grey", value: "#e2e8f0" }
-];
-
 const CUSTOM_TEXT_COLORS_KEY = "nv_custom_text_colors";
 const CUSTOM_HIGHLIGHT_COLORS_KEY = "nv_custom_highlight_colors";
-const MAX_CUSTOM_COLORS = 4;
+const MAX_CUSTOM_COLORS = 20;
 
 const BLOCK_TAGS = new Set(["DIV", "P", "H1", "H2", "H3", "LI", "BLOCKQUOTE"]);
 
 function loadCustomColors(storageKey) {
   try {
     const parsed = JSON.parse(localStorage.getItem(storageKey) || "[]");
-    return Array.isArray(parsed)
-      ? parsed.filter((c) => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)).slice(0, MAX_CUSTOM_COLORS)
-      : [];
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const clean = [];
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const hex = item.trim().toLowerCase();
+      if (/^#[0-9a-f]{6}$/.test(hex) && !seen.has(hex)) {
+        seen.add(hex);
+        clean.push(hex);
+        if (clean.length >= MAX_CUSTOM_COLORS) break;
+      }
+    }
+    return clean;
   } catch {
     return [];
   }
 }
 
 function saveCustomColor(storageKey, hexColor) {
-  const hex = (hexColor || "").toLowerCase();
+  const hex = (hexColor || "").trim().toLowerCase();
   if (!/^#[0-9a-f]{6}$/.test(hex)) return;
-  const presets = storageKey === CUSTOM_TEXT_COLORS_KEY ? TEXT_COLORS : HIGHLIGHT_COLORS;
-  if (presets.some((c) => c.value.toLowerCase() === hex)) return;
-  const existing = loadCustomColors(storageKey).filter((c) => c.toLowerCase() !== hex);
+  const existing = loadCustomColors(storageKey).filter((c) => c !== hex);
   existing.unshift(hex);
   localStorage.setItem(storageKey, JSON.stringify(existing.slice(0, MAX_CUSTOM_COLORS)));
 }
 
-function renderCustomSwatches(containerId, storageKey, attrName) {
+function renderCustomSwatches(containerId, dividerId, storageKey, attrName) {
   const container = document.getElementById(containerId);
+  const divider = document.getElementById(dividerId);
   if (!container) return;
   const colors = loadCustomColors(storageKey);
-  container.classList.toggle("hidden", colors.length === 0);
+  const isEmpty = colors.length === 0;
+  container.classList.toggle("hidden", isEmpty);
+  if (divider) divider.classList.toggle("hidden", isEmpty);
   container.innerHTML = colors
     .map(
       (hex) => `
@@ -63,12 +52,13 @@ function renderCustomSwatches(containerId, storageKey, attrName) {
         type="button"
         class="swatch-btn"
         ${attrName}="${hex}"
-        title="Custom (${hex})"
+        title="${hex}"
         style="background:${hex};"
       ></button>
     `
     )
     .join("");
+  container.scrollLeft = 0;
 }
 
 function getContrastTextColor(colorStr) {
@@ -232,7 +222,7 @@ function parseRgbColor(colorStr) {
 function shouldKeepPastedTextColor(rawColor) {
   const rgb = parseRgbColor(rawColor);
   if (!rgb || rgb.a < 0.1) return null;
-  if (TEXT_COLORS.some((c) => c.value !== "default" && normalizeColor(c.value) === rgb.css)) {
+  if (loadCustomColors(CUSTOM_TEXT_COLORS_KEY).some((hex) => normalizeColor(hex) === rgb.css)) {
     return rgb.css;
   }
   const max = Math.max(rgb.r, rgb.g, rgb.b);
@@ -245,7 +235,7 @@ function shouldKeepPastedTextColor(rawColor) {
 function shouldKeepPastedBgColor(rawBg) {
   const rgb = parseRgbColor(rawBg);
   if (!rgb || rgb.a < 0.1) return null;
-  if (HIGHLIGHT_COLORS.some((c) => c.value !== "transparent" && normalizeColor(c.value) === rgb.css)) {
+  if (loadCustomColors(CUSTOM_HIGHLIGHT_COLORS_KEY).some((hex) => normalizeColor(hex) === rgb.css)) {
     return rgb.css;
   }
   const max = Math.max(rgb.r, rgb.g, rgb.b);
@@ -2296,31 +2286,24 @@ function renderEditorShell(note) {
               </span>
             </button>
             <div id="text-color-popover" class="color-popover hidden">
-              ${TEXT_COLORS.map(
-                (c) => `
-                <button
-                  type="button"
-                  class="swatch-btn"
-                  data-text-color="${c.value}"
-                  title="${c.label}"
-                  style="${c.value === "default" ? "" : `background:${c.value};`}"
-                >${c.value === "default" ? "✕" : ""}</button>
-              `
-              ).join("")}
-              <div id="custom-text-swatches" class="custom-swatches hidden"></div>
-              <div class="custom-color-row">
+              <button
+                type="button"
+                class="swatch-btn"
+                data-text-color="default"
+                title="Default text colour"
+              >✕</button>
+              <label class="swatch-btn color-add-btn" title="Pick a colour">
+                <span>+</span>
                 <input
                   type="color"
                   id="custom-text-color-input"
-                  class="custom-color-input"
+                  class="color-native-input"
                   value="${loadCustomColors(CUSTOM_TEXT_COLORS_KEY)[0] || "#38bdf8"}"
-                  title="Pick any custom text colour"
                   aria-label="Pick custom text colour"
                 />
-                <button type="button" id="apply-custom-text-color-btn" class="custom-color-apply-btn">
-                  Custom
-                </button>
-              </div>
+              </label>
+              <span id="text-color-divider" class="color-bar-divider hidden"></span>
+              <div id="custom-text-swatches" class="color-bar-scroll hidden"></div>
             </div>
           </div>
 
@@ -2329,31 +2312,24 @@ function renderEditorShell(note) {
               <span id="highlight-indicator" class="highlight-indicator is-none">H</span>
             </button>
             <div id="highlight-color-popover" class="color-popover hidden">
-              ${HIGHLIGHT_COLORS.map(
-                (c) => `
-                <button
-                  type="button"
-                  class="swatch-btn"
-                  data-highlight-color="${c.value}"
-                  title="${c.label}"
-                  style="background:${c.value === "transparent" ? "#ffffff" : c.value};"
-                >${c.value === "transparent" ? "✕" : ""}</button>
-              `
-              ).join("")}
-              <div id="custom-highlight-swatches" class="custom-swatches hidden"></div>
-              <div class="custom-color-row">
+              <button
+                type="button"
+                class="swatch-btn"
+                data-highlight-color="transparent"
+                title="No highlight"
+              >✕</button>
+              <label class="swatch-btn color-add-btn" title="Pick a highlight colour">
+                <span>+</span>
                 <input
                   type="color"
                   id="custom-highlight-color-input"
-                  class="custom-color-input"
+                  class="color-native-input"
                   value="${loadCustomColors(CUSTOM_HIGHLIGHT_COLORS_KEY)[0] || "#fde047"}"
-                  title="Pick any custom highlight colour"
                   aria-label="Pick custom highlight colour"
                 />
-                <button type="button" id="apply-custom-highlight-color-btn" class="custom-color-apply-btn">
-                  Custom
-                </button>
-              </div>
+              </label>
+              <span id="highlight-color-divider" class="color-bar-divider hidden"></span>
+              <div id="custom-highlight-swatches" class="color-bar-scroll hidden"></div>
             </div>
           </div>
         </div>
@@ -2385,8 +2361,8 @@ function renderEditorShell(note) {
   bodyEl.innerHTML = note.contentHtml || "";
   syncCheckboxesFromAttributes(bodyEl);
   resetHistory(bodyEl);
-  renderCustomSwatches("custom-text-swatches", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
-  renderCustomSwatches("custom-highlight-swatches", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
+  renderCustomSwatches("custom-text-swatches", "text-color-divider", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
+  renderCustomSwatches("custom-highlight-swatches", "highlight-color-divider", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
   attachEditorEvents();
   applyEditModeUI(isEditMode);
   observeEditorHeaderHeight();
@@ -2433,17 +2409,23 @@ function attachEditorEvents() {
   });
 
   toolbar.addEventListener("mousedown", (e) => {
-    if (e.target.closest("input")) {
+    if (e.target.closest("input, .color-add-btn")) {
+      saveSelection();
+      return;
+    }
+    if (e.target.closest(".color-bar-scroll") && !e.target.closest(".swatch-btn")) {
       saveSelection();
       return;
     }
     e.preventDefault();
   });
 
-  function applyTextColor(val, isCustom = false) {
-    if (isCustom && val && val !== "default") {
+  function applyTextColor(val) {
+    if (val && val !== "default") {
       saveCustomColor(CUSTOM_TEXT_COLORS_KEY, val);
-      renderCustomSwatches("custom-text-swatches", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
+      renderCustomSwatches("custom-text-swatches", "text-color-divider", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
+      const input = document.getElementById("custom-text-color-input");
+      if (input) input.value = val;
     }
 
     restoreSelection();
@@ -2472,10 +2454,12 @@ function attachEditorEvents() {
     scheduleSave();
   }
 
-  function applyHighlightColor(val, isCustom = false) {
-    if (isCustom && val && val !== "transparent") {
+  function applyHighlightColor(val) {
+    if (val && val !== "transparent") {
       saveCustomColor(CUSTOM_HIGHLIGHT_COLORS_KEY, val);
-      renderCustomSwatches("custom-highlight-swatches", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
+      renderCustomSwatches("custom-highlight-swatches", "highlight-color-divider", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
+      const input = document.getElementById("custom-highlight-color-input");
+      if (input) input.value = val;
     }
 
     restoreSelection();
@@ -2503,9 +2487,9 @@ function attachEditorEvents() {
   toolbar.addEventListener("change", (e) => {
     if (!isEditMode) return;
     if (e.target.id === "custom-text-color-input") {
-      applyTextColor(e.target.value, true);
+      applyTextColor(e.target.value);
     } else if (e.target.id === "custom-highlight-color-input") {
-      applyHighlightColor(e.target.value, true);
+      applyHighlightColor(e.target.value);
     }
   });
 
@@ -2885,27 +2869,15 @@ function attachEditorEvents() {
       return;
     }
 
-  const textSwatch = e.target.closest("[data-text-color]");
+    const textSwatch = e.target.closest("[data-text-color]");
     if (textSwatch) {
-      applyTextColor(textSwatch.dataset.textColor, false);
-      return;
-    }
-
-    if (e.target.closest("#apply-custom-text-color-btn")) {
-      const input = document.getElementById("custom-text-color-input");
-      if (input) applyTextColor(input.value, true);
+      applyTextColor(textSwatch.dataset.textColor);
       return;
     }
 
     const hlSwatch = e.target.closest("[data-highlight-color]");
     if (hlSwatch) {
-      applyHighlightColor(hlSwatch.dataset.highlightColor, false);
-      return;
-    }
-
-    if (e.target.closest("#apply-custom-highlight-color-btn")) {
-      const input = document.getElementById("custom-highlight-color-input");
-      if (input) applyHighlightColor(input.value, true);
+      applyHighlightColor(hlSwatch.dataset.highlightColor);
       return;
     }
 
