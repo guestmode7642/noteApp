@@ -1,4 +1,4 @@
-const CACHE_NAME = "notevault-v21";
+const CACHE_NAME = "notevault-v22";
 
 const APP_SHELL_FILES = [
   "./",
