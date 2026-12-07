@@ -17,6 +17,9 @@ export async function signUp(name, email, password) {
 
   if (name) {
     await updateProfile(user, { displayName: name });
+    window.dispatchEvent(
+      new CustomEvent("nv:profile-updated", { detail: { displayName: name } })
+    );
   }
 
   // Create the user's profile document in Firestore
@@ -65,6 +68,8 @@ export function getFriendlyAuthError(error) {
     "auth/email-already-in-use": "An account with this email already exists.",
     "auth/weak-password": "Password must be at least 6 characters.",
     "auth/operation-not-allowed": "Email/Password sign-in is not enabled in Firebase Console.",
+    "auth/too-many-requests": "Too many attempts. Please wait a few minutes and try again.",
+    "auth/requires-recent-login": "Please log out and sign back in to complete this action.",
     "auth/network-request-failed": "You appear to be offline. Connect to the internet to sign in."
   };
   return map[error?.code] || `Error: ${error?.code || error?.message || "Something went wrong."}`;

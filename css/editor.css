@@ -27,12 +27,20 @@
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+}
+
+.editor-header .btn-pill {
+  white-space: nowrap;
 }
 
 .save-status {
   font-size: 0.82rem;
   color: var(--text-muted);
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .editor-title-input {
@@ -56,19 +64,23 @@
   position: sticky;
   top: calc(var(--topbar-height, 70px) + var(--editor-header-height, 56px) - 1px);
   z-index: 8;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px;
-  padding: 8px 10px;
   background: var(--surface-subtle);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
 }
 
+.editor-toolbar-scroll {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 10px;
+}
+
 .toolbar-group {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 2px;
   padding-right: 5px;
   margin-right: 2px;
@@ -127,10 +139,6 @@
 }
 
 /* Colour & Highlight Pickers */
-.picker-wrap {
-  position: relative;
-}
-
 .color-indicator {
   display: inline-block;
   width: 14px;
@@ -139,10 +147,21 @@
   margin-top: 2px;
 }
 
+.highlight-indicator {
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 1.3;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.highlight-indicator.is-none {
+  border: 1px dashed var(--border-strong);
+}
+
 .color-popover {
   position: absolute;
-  top: 38px;
-  left: 0;
+  top: calc(100% + 4px);
+  left: 8px;
   z-index: 30;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -152,7 +171,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: min(290px, calc(100vw - 28px));
+  max-width: min(300px, calc(100vw - 16px));
 }
 
 .swatch-btn {
@@ -171,6 +190,17 @@
 
 .swatch-btn:hover {
   transform: scale(1.08);
+}
+
+[data-highlight-color="transparent"],
+[data-text-color="default"] {
+  background: var(--surface) !important;
+  color: var(--text);
+}
+
+.swatch-btn.selected {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .color-add-btn {
@@ -226,8 +256,9 @@
 
 /* Editable Note Body */
 .editor-body {
+  position: relative;
   flex: 1;
-  padding: 18px 20px 48px;
+  padding: 18px 20px 64px;
   outline: none;
   font-size: 1rem;
   line-height: 1.65;
@@ -235,10 +266,15 @@
   word-break: break-word;
 }
 
-.editor-body:empty::before {
+.editor-body:empty::before,
+.editor-body.is-empty::before {
   content: attr(data-placeholder);
   color: #94a3b8;
   pointer-events: none;
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  right: 20px;
 }
 
 .editor-body h1 {
@@ -312,68 +348,6 @@
   color: var(--text-muted);
 }
 
-/* Lock Modal Extras */
-.modal-divider {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 14px 0;
-}
-
-.modal-subtext {
-  margin: 0 0 12px;
-  font-size: 0.88rem;
-  color: var(--text-muted);
-}
-
-.modal-footer-link {
-  margin-top: 12px;
-  text-align: center;
-}
-
-@media (max-width: 600px) {
-  .editor-shell {
-    border-radius: 0;
-    border-left: none;
-    border-right: none;
-    min-height: calc(100dvh - 76px);
-  }
-  .editor-title-input {
-    font-size: 1.3rem;
-    padding: 14px 14px 8px;
-  }
-  .editor-body {
-    padding: 14px 14px 60px;
-  }
-  .editor-toolbar {
-    padding: 6px 10px;
-  }
-  .editor-header {
-    flex-wrap: wrap;
-    padding: 10px 12px;
-    border-radius: 0;
-  }
-}
-.highlight-indicator {
-  padding: 0 5px;
-  border-radius: 4px;
-  line-height: 1.3;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.highlight-indicator.is-none {
-  border: 1px dashed var(--border-strong);
-}
-
-[data-highlight-color="transparent"],
-[data-text-color="default"] {
-  background: var(--surface) !important;
-  color: var(--text);
-}
-
-.swatch-btn.selected {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
 /* Read Mode clean layout */
 .editor-shell.is-read-mode .editor-title-input {
   cursor: default;
@@ -385,7 +359,8 @@
   cursor: default;
 }
 
-.editor-shell.is-read-mode .editor-body:empty::before {
+.editor-shell.is-read-mode .editor-body:empty::before,
+.editor-shell.is-read-mode .editor-body.is-empty::before {
   content: "Empty note — tap Edit to start writing.";
 }
 
@@ -481,6 +456,7 @@
 }
 
 .explanation-body {
+  position: relative;
   padding: 6px 14px 12px;
   border-top: 1px solid var(--border);
   font-size: 0.95em;
@@ -489,10 +465,15 @@
   outline: none;
 }
 
-.explanation-body:empty::before {
+.explanation-body:empty::before,
+.explanation-body.is-empty::before {
   content: attr(data-placeholder);
   color: #94a3b8;
   pointer-events: none;
+  position: absolute;
+  top: 6px;
+  left: 14px;
+  right: 14px;
 }
 
 .explanation-block.is-collapsed .explanation-body {
@@ -502,4 +483,73 @@
 /* Show pointer hint on points that have an explanation attached in Read Mode */
 .editor-shell.is-read-mode .editor-body > :has(+ .explanation-block) {
   cursor: pointer;
+}
+
+/* Lock Modal Extras */
+.modal-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.modal-subtext {
+  margin: 0 0 12px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.modal-footer-link {
+  margin-top: 12px;
+  text-align: center;
+}
+
+/* Mobile Ergonomics: Full-height editor + single-row scrollable toolbar */
+@media (max-width: 600px) {
+  .editor-shell {
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-top: none;
+    min-height: 100dvh;
+  }
+  .editor-header {
+    top: 0;
+    flex-wrap: nowrap;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
+    border-radius: 0;
+  }
+  .editor-header .btn-label {
+    display: none;
+  }
+  .editor-header .btn-pill {
+    padding: 7px 10px;
+    font-size: 0.84rem;
+  }
+  .editor-toolbar {
+    top: calc(var(--editor-header-height, 50px) - 1px);
+  }
+  .editor-toolbar-scroll {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 8px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .editor-toolbar-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .editor-title-input {
+    font-size: 1.3rem;
+    padding: 14px 14px 8px;
+  }
+  .editor-body {
+    padding: 14px 14px 80px;
+  }
+  .editor-body:empty::before,
+  .editor-body.is-empty::before {
+    top: 14px;
+    left: 14px;
+    right: 14px;
+  }
 }

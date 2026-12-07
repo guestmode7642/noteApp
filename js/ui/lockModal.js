@@ -11,6 +11,16 @@ function escapeHtml(str = "") {
     .replace(/"/g, "&quot;");
 }
 
+function hashPinFallback(pin) {
+  const input = `nv_lock_v1:${pin}`;
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `fb_${(hash >>> 0).toString(16)}`;
+}
+
 // Uses SHA-256 on HTTPS/localhost, with a safe fallback for local LAN testing
 export async function hashPin(pin) {
   const input = `nv_lock_v1:${pin}`;
@@ -21,26 +31,28 @@ export async function hashPin(pin) {
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
   }
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `fb_${(hash >>> 0).toString(16)}`;
+  return hashPinFallback(pin);
 }
 
-async function saveLockHash(type, itemId, lockHash) {
+// Matches both SHA-256 hashes and any legacy/LAN fallback (fb_) hashes seamlessly
+async function verifyPinHash(pin, expectedHash) {
+  if (!expectedHash) return false;
+  if (expectedHash.startsWith("fb_")) {
+    return hashPinFallback(pin) === expectedHash;
+  }
+  const enteredHash = await hashPin(pin);
+  return enteredHash === expectedHash;
+}
+
+// Non-blocking write: Firestore commits locally immediately and syncs in background
+function saveLockHash(type, itemId, lockHash) {
   const uid = store.user.uid;
   const writePromise =
     type === "folder"
       ? setFolderLock(uid, itemId, lockHash)
       : setNoteLock(uid, itemId, lockHash);
 
-  if (!navigator.onLine) {
-    writePromise.catch((err) => console.error("Offline lock sync error:", err));
-    return;
-  }
-  await writePromise;
+  writePromise.catch((err) => console.error("Lock sync error:", err));
 }
 
 function getItemLabel(item, type) {
@@ -48,7 +60,7 @@ function getItemLabel(item, type) {
 }
 
 // Opens the Reset Lock modal (requires main account login password)
-export function openResetLockModal({ item, type, onResetDone }) {
+export function openResetLockModal({ item, type, onResetDone, onCancel }) {
   const modalRoot = document.getElementById("modal-root");
   const label = getItemLabel(item, type);
 
@@ -75,14 +87,19 @@ export function openResetLockModal({ item, type, onResetDone }) {
   `;
 
   const close = () => { modalRoot.innerHTML = ""; };
+  const cancel = () => {
+    close();
+    if (onCancel) onCancel();
+  };
+
   const input = document.getElementById("account-password-input");
   const errorBox = document.getElementById("lock-error");
   const submitBtn = document.getElementById("reset-submit-btn");
   input.focus();
 
-  document.getElementById("modal-cancel-btn").addEventListener("click", close);
+  document.getElementById("modal-cancel-btn").addEventListener("click", cancel);
   document.getElementById("active-modal").addEventListener("click", (e) => {
-    if (e.target.id === "active-modal") close();
+    if (e.target.id === "active-modal") cancel();
   });
 
   document.getElementById("reset-lock-form").addEventListener("submit", async (e) => {
@@ -100,7 +117,7 @@ export function openResetLockModal({ item, type, onResetDone }) {
 
     try {
       await verifyAccountPassword(input.value);
-      await saveLockHash(type, item.id, null);
+      saveLockHash(type, item.id, null);
       unlockItem(item.id);
       close();
       if (onResetDone) onResetDone();
@@ -115,7 +132,7 @@ export function openResetLockModal({ item, type, onResetDone }) {
 }
 
 // Prompts for PIN/password to unlock a locked folder or note
-export function openUnlockModal({ item, type, onUnlocked }) {
+export function openUnlockModal({ item, type, onUnlocked, onCancel }) {
   const modalRoot = document.getElementById("modal-root");
   const label = getItemLabel(item, type);
 
@@ -132,7 +149,7 @@ export function openUnlockModal({ item, type, onUnlocked }) {
           </div>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Unlock</button>
+            <button type="submit" class="btn btn-primary" id="unlock-submit-btn">Unlock</button>
           </div>
         </form>
         <div class="modal-footer-link">
@@ -143,34 +160,49 @@ export function openUnlockModal({ item, type, onUnlocked }) {
   `;
 
   const close = () => { modalRoot.innerHTML = ""; };
+  const cancel = () => {
+    close();
+    if (onCancel) onCancel();
+  };
+
   const input = document.getElementById("unlock-pin-input");
   const errorBox = document.getElementById("lock-error");
+  const submitBtn = document.getElementById("unlock-submit-btn");
   input.focus();
 
-  document.getElementById("modal-cancel-btn").addEventListener("click", close);
+  document.getElementById("modal-cancel-btn").addEventListener("click", cancel);
   document.getElementById("active-modal").addEventListener("click", (e) => {
-    if (e.target.id === "active-modal") close();
+    if (e.target.id === "active-modal") cancel();
   });
 
   document.getElementById("forgot-pin-btn").addEventListener("click", () => {
-    openResetLockModal({ item, type, onResetDone: onUnlocked });
+    openResetLockModal({ item, type, onResetDone: onUnlocked, onCancel });
   });
 
   document.getElementById("unlock-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     errorBox.classList.add("hidden");
+    submitBtn.disabled = true;
 
-    const enteredHash = await hashPin(input.value);
-    if (enteredHash !== item.lockHash) {
-      errorBox.textContent = "Incorrect PIN or password. Try again.";
+    try {
+      const ok = await verifyPinHash(input.value, item.lockHash);
+      if (!ok) {
+        errorBox.textContent = "Incorrect PIN or password. Try again.";
+        errorBox.classList.remove("hidden");
+        input.select();
+        return;
+      }
+
+      unlockItem(item.id);
+      close();
+      if (onUnlocked) onUnlocked();
+    } catch (err) {
+      console.error("Unlock error:", err);
+      errorBox.textContent = "Could not verify PIN. Try again.";
       errorBox.classList.remove("hidden");
-      input.select();
-      return;
+    } finally {
+      submitBtn.disabled = false;
     }
-
-    unlockItem(item.id);
-    close();
-    if (onUnlocked) onUnlocked();
   });
 }
 
@@ -200,7 +232,7 @@ export function openManageLockModal({ item, type, onChanged }) {
             </div>
             <div class="modal-actions">
               <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Cancel</button>
-              <button type="submit" class="btn btn-primary">Set Lock</button>
+              <button type="submit" class="btn btn-primary" id="set-lock-submit-btn">Set Lock</button>
             </div>
           </form>
         </div>
@@ -211,6 +243,7 @@ export function openManageLockModal({ item, type, onChanged }) {
     const pinInput = document.getElementById("new-pin-input");
     const confirmInput = document.getElementById("confirm-pin-input");
     const errorBox = document.getElementById("lock-error");
+    const submitBtn = document.getElementById("set-lock-submit-btn");
     pinInput.focus();
 
     document.getElementById("modal-cancel-btn").addEventListener("click", close);
@@ -234,11 +267,20 @@ export function openManageLockModal({ item, type, onChanged }) {
         return;
       }
 
-      const hash = await hashPin(pin);
-      await saveLockHash(type, item.id, hash);
-      lockItem(item.id); // Lock immediately so next open prompts for PIN
-      close();
-      if (onChanged) onChanged();
+      submitBtn.disabled = true;
+      try {
+        const hash = await hashPin(pin);
+        saveLockHash(type, item.id, hash);
+        lockItem(item.id);
+        close();
+        if (onChanged) onChanged();
+      } catch (err) {
+        console.error("Set lock error:", err);
+        errorBox.textContent = "Could not set lock. Please try again.";
+        errorBox.classList.remove("hidden");
+      } finally {
+        submitBtn.disabled = false;
+      }
     });
     return;
   }
@@ -262,7 +304,7 @@ export function openManageLockModal({ item, type, onChanged }) {
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Cancel</button>
             <button type="button" class="btn btn-ghost" id="remove-lock-btn" style="color: var(--danger-text);">Remove Lock</button>
-            <button type="submit" class="btn btn-primary">Update PIN</button>
+            <button type="submit" class="btn btn-primary" id="update-lock-submit-btn">Update PIN</button>
           </div>
         </form>
         <div class="modal-footer-link">
@@ -276,6 +318,8 @@ export function openManageLockModal({ item, type, onChanged }) {
   const currentInput = document.getElementById("current-pin-input");
   const replaceInput = document.getElementById("replace-pin-input");
   const errorBox = document.getElementById("lock-error");
+  const removeBtn = document.getElementById("remove-lock-btn");
+  const updateBtn = document.getElementById("update-lock-submit-btn");
   currentInput.focus();
 
   document.getElementById("modal-cancel-btn").addEventListener("click", close);
@@ -287,49 +331,71 @@ export function openManageLockModal({ item, type, onChanged }) {
     openResetLockModal({ item, type, onResetDone: onChanged });
   });
 
-  document.getElementById("remove-lock-btn").addEventListener("click", async () => {
+  removeBtn.addEventListener("click", async () => {
     errorBox.classList.add("hidden");
-    const enteredHash = await hashPin(currentInput.value);
-    if (enteredHash !== item.lockHash) {
-      errorBox.textContent = "Current PIN is incorrect.";
+    removeBtn.disabled = true;
+    updateBtn.disabled = true;
+    try {
+      const ok = await verifyPinHash(currentInput.value, item.lockHash);
+      if (!ok) {
+        errorBox.textContent = "Current PIN is incorrect.";
+        errorBox.classList.remove("hidden");
+        return;
+      }
+      saveLockHash(type, item.id, null);
+      unlockItem(item.id);
+      close();
+      if (onChanged) onChanged();
+    } catch (err) {
+      console.error("Remove lock error:", err);
+      errorBox.textContent = "Could not remove lock. Try again.";
       errorBox.classList.remove("hidden");
-      return;
+    } finally {
+      removeBtn.disabled = false;
+      updateBtn.disabled = false;
     }
-    await saveLockHash(type, item.id, null);
-    unlockItem(item.id);
-    close();
-    if (onChanged) onChanged();
   });
 
   document.getElementById("manage-lock-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     errorBox.classList.add("hidden");
+    removeBtn.disabled = true;
+    updateBtn.disabled = true;
 
-    const enteredHash = await hashPin(currentInput.value);
-    if (enteredHash !== item.lockHash) {
-      errorBox.textContent = "Current PIN is incorrect.";
-      errorBox.classList.remove("hidden");
-      return;
-    }
+    try {
+      const ok = await verifyPinHash(currentInput.value, item.lockHash);
+      if (!ok) {
+        errorBox.textContent = "Current PIN is incorrect.";
+        errorBox.classList.remove("hidden");
+        return;
+      }
 
-    const newPin = replaceInput.value;
-    if (!newPin) {
-      await saveLockHash(type, item.id, null);
-      unlockItem(item.id);
+      const newPin = replaceInput.value;
+      if (!newPin) {
+        saveLockHash(type, item.id, null);
+        unlockItem(item.id);
+        close();
+        if (onChanged) onChanged();
+        return;
+      }
+      if (newPin.length < 4) {
+        errorBox.textContent = "New PIN must be at least 4 characters.";
+        errorBox.classList.remove("hidden");
+        return;
+      }
+
+      const newHash = await hashPin(newPin);
+      saveLockHash(type, item.id, newHash);
+      lockItem(item.id);
       close();
       if (onChanged) onChanged();
-      return;
-    }
-    if (newPin.length < 4) {
-      errorBox.textContent = "New PIN must be at least 4 characters.";
+    } catch (err) {
+      console.error("Update lock error:", err);
+      errorBox.textContent = "Could not update lock. Try again.";
       errorBox.classList.remove("hidden");
-      return;
+    } finally {
+      removeBtn.disabled = false;
+      updateBtn.disabled = false;
     }
-
-    const newHash = await hashPin(newPin);
-    await saveLockHash(type, item.id, newHash);
-    lockItem(item.id);
-    close();
-    if (onChanged) onChanged();
   });
 }

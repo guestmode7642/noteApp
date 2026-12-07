@@ -18,7 +18,8 @@ import {
   togglePinFolder,
   trashFolder,
   restoreFolder,
-  permanentlyDeleteFolder
+  permanentlyDeleteFolder,
+  emptyTrash
 } from "../services/folderService.js";
 import {
   createNote,
@@ -31,8 +32,13 @@ import {
 } from "../services/noteService.js";
 import { openUnlockModal, openManageLockModal } from "./lockModal.js";
 
+const SORT_STORAGE_KEY = "nv_sort_mode";
+
+let sortMode = localStorage.getItem(SORT_STORAGE_KEY) || "recent"; // "recent" | "name"
 let openMenuKey = null;
 let fabOpen = false;
+let pendingRender = false;
+let toastTimer = null;
 let onOpenNoteCallback = null;
 let onNavigateFolderCallback = null;
 let onToggleTrashCallback = null;
@@ -51,6 +57,41 @@ function formatDate(ms) {
     day: "numeric",
     month: "short"
   });
+}
+
+export function showToast(message, isError = false) {
+  const root = document.getElementById("toast-root");
+  if (!root) return;
+  if (toastTimer) clearTimeout(toastTimer);
+
+  root.innerHTML = `<div class="toast ${isError ? "toast-error" : ""}">${escapeHtml(message)}</div>`;
+  toastTimer = setTimeout(() => {
+    root.innerHTML = "";
+  }, 2600);
+}
+
+function fireWrite(promise, successMsg = "") {
+  if (successMsg) showToast(successMsg);
+  Promise.resolve(promise).catch((err) => {
+    console.error("Workspace sync error:", err);
+    showToast("Sync issue — changes are kept locally.", true);
+  });
+}
+
+function sortItems(items, isFolder = false) {
+  const copy = [...items];
+  if (sortMode === "name") {
+    copy.sort((a, b) =>
+      (isFolder ? a.name || "" : a.title || "").localeCompare(
+        isFolder ? b.name || "" : b.title || "",
+        undefined,
+        { sensitivity: "base" }
+      )
+    );
+  } else {
+    copy.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+  }
+  return copy;
 }
 
 function buildFolderTreeOptions(excludeSet) {
@@ -235,7 +276,13 @@ export function closeHomeMenus() {
   renderWorkspace();
 }
 
-function renderCardHtml(item, type, isTrashView) {
+export function renderHomeIfNeeded() {
+  if (pendingRender) {
+    renderWorkspace();
+  }
+}
+
+function renderCardHtml(item, type, { isTrashView = false, showLocation = false } = {}) {
   const key = `${type}:${item.id}`;
   const isMenuOpen = openMenuKey === key;
   const title = type === "folder" ? item.name : item.title;
@@ -244,8 +291,21 @@ function renderCardHtml(item, type, isTrashView) {
   const lockBadge = item.lockHash ? (store.unlockedIds.has(item.id) ? "🔓 " : "🔒 ") : "";
   const pinTag = item.isPinned && !isTrashView ? `<span class="badge-tag pin">Pinned</span>` : "";
 
+  let locationTag = "";
+  if (showLocation) {
+    const parentId = type === "folder" ? item.parentId : item.folderId;
+    const loc = parentId
+      ? getFolderPath(parentId)
+          .map((f) => f.name)
+          .join(" / ") || "Home"
+      : "Home";
+    locationTag = `<span class="badge-tag folder-loc" title="${escapeHtml(loc)}">📁 ${escapeHtml(loc)}</span>`;
+  }
+
   let metaText = "";
-  if (type === "folder") {
+  if (isTrashView) {
+    metaText = `Trashed ${formatDate(item.trashedAt || item.updatedAtMs)}`;
+  } else if (type === "folder") {
     const count = getFolderItemCount(item.id);
     metaText = `${count} ${count === 1 ? "item" : "items"}`;
   } else {
@@ -278,8 +338,16 @@ function renderCardHtml(item, type, isTrashView) {
       <button type="button" class="dropdown-item danger" data-action="trash" data-type="${type}" data-id="${item.id}">Move to Trash</button>
     `;
 
+  const cardClasses = [
+    "item-card",
+    isMenuOpen ? "menu-open" : "",
+    isTrashView ? "is-trash-card" : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return `
-    <article class="item-card" data-open-type="${type}" data-open-id="${item.id}">
+    <article class="${cardClasses}" data-open-type="${type}" data-open-id="${item.id}">
       <div class="item-card-top">
         <div class="item-title-wrap">
           <span class="item-icon">${icon}</span>
@@ -290,6 +358,7 @@ function renderCardHtml(item, type, isTrashView) {
       ${previewHtml}
       <div class="item-meta">
         <span>${metaText}</span>
+        ${locationTag}
         ${pinTag}
       </div>
       ${isMenuOpen ? `<div class="card-dropdown">${menuItems}</div>` : ""}
@@ -297,13 +366,32 @@ function renderCardHtml(item, type, isTrashView) {
   `;
 }
 
+function adjustOpenDropdownPosition(contentEl) {
+  if (!openMenuKey || !contentEl) return;
+  const dropdown = contentEl.querySelector(".card-dropdown");
+  if (!dropdown) return;
+  const rect = dropdown.getBoundingClientRect();
+  if (rect.bottom > window.innerHeight - 16) {
+    dropdown.classList.add("drop-up");
+  }
+}
+
 function renderWorkspace() {
   const container = document.getElementById("home-view");
   if (!container) return;
+
   if (!store.user) {
+    pendingRender = false;
     container.innerHTML = "";
     return;
   }
+
+  // Skip rebuilding Home DOM while hidden behind the editor
+  if (container.classList.contains("hidden")) {
+    pendingRender = true;
+    return;
+  }
+  pendingRender = false;
 
   const query = store.searchQuery.trim().toLowerCase();
   const isSearching = query.length > 0 && !store.showTrash;
@@ -331,16 +419,28 @@ function renderWorkspace() {
   let bodyHtml = "";
 
   if (store.showTrash) {
-    const trashedFolders = store.folders.filter((f) => f.isTrashed);
-    const trashedNotes = store.notes.filter((n) => n.isTrashed);
+    const trashedFolders = sortItems(
+      store.folders.filter((f) => f.isTrashed),
+      true
+    );
+    const trashedNotes = sortItems(
+      store.notes.filter((n) => n.isTrashed),
+      false
+    );
+    const hasTrashed = trashedFolders.length > 0 || trashedNotes.length > 0;
 
     bodyHtml += `
       <div class="trash-banner">
         <span>Items in Trash can be restored or permanently deleted.</span>
+        ${
+          hasTrashed
+            ? `<button type="button" id="empty-trash-btn" class="btn btn-ghost btn-pill danger-pill">Empty Trash</button>`
+            : ""
+        }
       </div>
     `;
 
-    if (trashedFolders.length === 0 && trashedNotes.length === 0) {
+    if (!hasTrashed) {
       bodyHtml += `
         <div class="empty-state">
           <h3>Trash is empty</h3>
@@ -353,7 +453,7 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Trashed Folders</h2>
             <div class="items-container ${viewClass}">
-              ${trashedFolders.map((f) => renderCardHtml(f, "folder", true)).join("")}
+              ${trashedFolders.map((f) => renderCardHtml(f, "folder", { isTrashView: true })).join("")}
             </div>
           </section>
         `;
@@ -363,23 +463,29 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Trashed Notes</h2>
             <div class="items-container ${viewClass}">
-              ${trashedNotes.map((n) => renderCardHtml(n, "note", true)).join("")}
+              ${trashedNotes.map((n) => renderCardHtml(n, "note", { isTrashView: true })).join("")}
             </div>
           </section>
         `;
       }
     }
   } else if (isSearching) {
-    const matchedFolders = store.folders.filter(
-      (f) => !isEffectivelyTrashed(f, true) && f.name.toLowerCase().includes(query)
+    const matchedFolders = sortItems(
+      store.folders.filter(
+        (f) => !isEffectivelyTrashed(f, true) && f.name.toLowerCase().includes(query)
+      ),
+      true
     );
-    const matchedNotes = store.notes.filter((n) => {
-      if (isEffectivelyTrashed(n, false)) return false;
-      const titleMatch = n.title.toLowerCase().includes(query);
-      if (titleMatch) return true;
-      if (getBlockingLock(n, false)) return false;
-      return (n.plainText || "").toLowerCase().includes(query);
-    });
+    const matchedNotes = sortItems(
+      store.notes.filter((n) => {
+        if (isEffectivelyTrashed(n, false)) return false;
+        const titleMatch = n.title.toLowerCase().includes(query);
+        if (titleMatch) return true;
+        if (getBlockingLock(n, false)) return false;
+        return (n.plainText || "").toLowerCase().includes(query);
+      }),
+      false
+    );
 
     if (matchedFolders.length === 0 && matchedNotes.length === 0) {
       bodyHtml = `
@@ -394,7 +500,7 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Matching Folders</h2>
             <div class="items-container ${viewClass}">
-              ${matchedFolders.map((f) => renderCardHtml(f, "folder", false)).join("")}
+              ${matchedFolders.map((f) => renderCardHtml(f, "folder", { showLocation: true })).join("")}
             </div>
           </section>
         `;
@@ -404,7 +510,7 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Matching Notes</h2>
             <div class="items-container ${viewClass}">
-              ${matchedNotes.map((n) => renderCardHtml(n, "note", false)).join("")}
+              ${matchedNotes.map((n) => renderCardHtml(n, "note", { showLocation: true })).join("")}
             </div>
           </section>
         `;
@@ -414,10 +520,16 @@ function renderWorkspace() {
     const isHomeRoot = store.currentFolderId === null;
 
     const pinnedFolders = isHomeRoot
-      ? store.folders.filter((f) => f.isPinned && !isEffectivelyTrashed(f, true))
+      ? sortItems(
+          store.folders.filter((f) => f.isPinned && !isEffectivelyTrashed(f, true)),
+          true
+        )
       : [];
     const pinnedNotes = isHomeRoot
-      ? store.notes.filter((n) => n.isPinned && !isEffectivelyTrashed(n, false))
+      ? sortItems(
+          store.notes.filter((n) => n.isPinned && !isEffectivelyTrashed(n, false)),
+          false
+        )
       : [];
 
     if (pinnedFolders.length > 0 || pinnedNotes.length > 0) {
@@ -425,21 +537,39 @@ function renderWorkspace() {
         <section class="section-block">
           <h2 class="section-heading">📌 Pinned</h2>
           <div class="items-container ${viewClass}">
-            ${pinnedFolders.map((f) => renderCardHtml(f, "folder", false)).join("")}
-            ${pinnedNotes.map((n) => renderCardHtml(n, "note", false)).join("")}
+            ${pinnedFolders.map((f) => renderCardHtml(f, "folder")).join("")}
+            ${pinnedNotes.map((n) => renderCardHtml(n, "note")).join("")}
           </div>
         </section>
       `;
     }
 
-    const currentFolders = store.folders.filter(
-      (f) => (f.parentId || null) === store.currentFolderId && !f.isTrashed
+    // Avoid duplicating pinned root items in both Pinned and Folders/Notes sections
+    const currentFolders = sortItems(
+      store.folders.filter(
+        (f) =>
+          (f.parentId || null) === store.currentFolderId &&
+          !f.isTrashed &&
+          (!isHomeRoot || !f.isPinned)
+      ),
+      true
     );
-    const currentNotes = store.notes.filter(
-      (n) => (n.folderId || null) === store.currentFolderId && !n.isTrashed
+    const currentNotes = sortItems(
+      store.notes.filter(
+        (n) =>
+          (n.folderId || null) === store.currentFolderId &&
+          !n.isTrashed &&
+          (!isHomeRoot || !n.isPinned)
+      ),
+      false
     );
 
-    if (currentFolders.length === 0 && currentNotes.length === 0 && pinnedFolders.length === 0 && pinnedNotes.length === 0) {
+    if (
+      currentFolders.length === 0 &&
+      currentNotes.length === 0 &&
+      pinnedFolders.length === 0 &&
+      pinnedNotes.length === 0
+    ) {
       bodyHtml += `
         <div class="empty-state">
           <h3>${isHomeRoot ? "Your vault is empty" : "This folder is empty"}</h3>
@@ -452,7 +582,7 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Folders</h2>
             <div class="items-container ${viewClass}">
-              ${currentFolders.map((f) => renderCardHtml(f, "folder", false)).join("")}
+              ${currentFolders.map((f) => renderCardHtml(f, "folder")).join("")}
             </div>
           </section>
         `;
@@ -462,7 +592,7 @@ function renderWorkspace() {
           <section class="section-block">
             <h2 class="section-heading">Notes</h2>
             <div class="items-container ${viewClass}">
-              ${currentNotes.map((n) => renderCardHtml(n, "note", false)).join("")}
+              ${currentNotes.map((n) => renderCardHtml(n, "note")).join("")}
             </div>
           </section>
         `;
@@ -481,6 +611,7 @@ function renderWorkspace() {
           />
         </div>
         <div class="toolbar-actions">
+          <button type="button" id="toggle-sort-btn" class="btn btn-ghost btn-pill" title="Change sort order"></button>
           <button type="button" id="toggle-view-btn" class="btn btn-ghost btn-pill"></button>
           <button type="button" id="toggle-trash-btn" class="btn btn-ghost btn-pill">🗑️ Trash</button>
         </div>
@@ -495,6 +626,11 @@ function renderWorkspace() {
     if (document.activeElement !== searchInput && searchInput.value !== store.searchQuery) {
       searchInput.value = store.searchQuery;
     }
+  }
+
+  const sortBtn = document.getElementById("toggle-sort-btn");
+  if (sortBtn) {
+    sortBtn.textContent = sortMode === "recent" ? "🕒 Recent" : "🔤 A–Z";
   }
 
   const viewBtn = document.getElementById("toggle-view-btn");
@@ -533,8 +669,10 @@ function renderWorkspace() {
           : ""
       }
     `;
+    adjustOpenDropdownPosition(contentEl);
   }
 }
+
 async function handleAction(action, type, id) {
   const uid = store.user.uid;
   openMenuKey = null;
@@ -558,17 +696,20 @@ async function handleAction(action, type, id) {
 
   if (action === "restore") {
     if (type === "folder") {
-      await restoreFolder(uid, id, store.folders);
+      fireWrite(restoreFolder(uid, id, store.folders), "Folder restored");
     } else {
-      await restoreNote(uid, id, store.folders, item.folderId);
+      fireWrite(restoreNote(uid, id, store.folders, item.folderId), "Note restored");
     }
     return;
   }
 
-  const execute = async () => {
+  const execute = () => {
     if (type === "folder") {
       if (action === "pin") {
-        await togglePinFolder(uid, id, item.isPinned);
+        fireWrite(
+          togglePinFolder(uid, id, item.isPinned),
+          item.isPinned ? "Unpinned" : "Pinned to top"
+        );
       } else if (action === "rename") {
         openInputModal({
           title: "Rename folder",
@@ -576,7 +717,7 @@ async function handleAction(action, type, id) {
           placeholder: "Enter folder name",
           initialValue: item.name,
           submitText: "Save",
-          onSubmit: (newName) => renameFolder(uid, id, newName)
+          onSubmit: (newName) => fireWrite(renameFolder(uid, id, newName), "Folder renamed")
         });
       } else if (action === "move") {
         const excludeIds = getDescendantFolderIds(id);
@@ -585,21 +726,27 @@ async function handleAction(action, type, id) {
           itemTitle: item.name,
           currentParentId: item.parentId,
           excludeIds,
-          onConfirm: (targetId) => moveFolder(uid, id, targetId)
+          onConfirm: (targetId) => fireWrite(moveFolder(uid, id, targetId), "Folder moved")
         });
       } else if (action === "trash") {
-        await trashFolder(uid, id);
+        fireWrite(trashFolder(uid, id), "Moved to Trash");
       } else if (action === "delete-forever") {
         openConfirmModal({
           title: "Delete folder permanently?",
           message: `"${item.name}" and everything inside it will be erased forever.`,
           confirmText: "Delete forever",
-          onConfirm: () => permanentlyDeleteFolder(uid, id, store.folders, store.notes)
+          onConfirm: () => {
+            permanentlyDeleteFolder(uid, id, store.folders, store.notes);
+            showToast("Folder deleted forever");
+          }
         });
       }
     } else {
       if (action === "pin") {
-        await togglePinNote(uid, id, item.isPinned);
+        fireWrite(
+          togglePinNote(uid, id, item.isPinned),
+          item.isPinned ? "Unpinned" : "Pinned to top"
+        );
       } else if (action === "rename") {
         openInputModal({
           title: "Rename note",
@@ -607,29 +754,53 @@ async function handleAction(action, type, id) {
           placeholder: "Enter note title",
           initialValue: item.title,
           submitText: "Save",
-          onSubmit: (newTitle) => renameNote(uid, id, newTitle)
+          onSubmit: (newTitle) => fireWrite(renameNote(uid, id, newTitle), "Note renamed")
         });
       } else if (action === "move") {
         openMoveModal({
           itemTitle: item.title,
           currentParentId: item.folderId,
           excludeIds: new Set(),
-          onConfirm: (targetId) => moveNote(uid, id, targetId)
+          onConfirm: (targetId) => fireWrite(moveNote(uid, id, targetId), "Note moved")
         });
       } else if (action === "trash") {
-        await trashNote(uid, id);
+        fireWrite(trashNote(uid, id), "Moved to Trash");
       } else if (action === "delete-forever") {
         openConfirmModal({
           title: "Delete note permanently?",
           message: `"${item.title}" cannot be recovered after deletion.`,
           confirmText: "Delete forever",
-          onConfirm: () => permanentlyDeleteNote(uid, id)
+          onConfirm: () => fireWrite(permanentlyDeleteNote(uid, id), "Note deleted forever")
         });
       }
     }
   };
 
   runWithUnlockCheck(item, type, execute);
+}
+
+function handleEmptyTrash() {
+  const lockedFolder = store.folders.find(
+    (f) => isEffectivelyTrashed(f, true) && getBlockingLock(f, true)
+  );
+  const lockedNote = store.notes.find(
+    (n) => isEffectivelyTrashed(n, false) && getBlockingLock(n, false)
+  );
+
+  if (lockedFolder || lockedNote) {
+    showToast("Trash contains locked items — delete or unlock them individually.", true);
+    return;
+  }
+
+  openConfirmModal({
+    title: "Empty Trash?",
+    message: "All folders and notes in Trash will be permanently erased and cannot be recovered.",
+    confirmText: "Empty Trash",
+    onConfirm: () => {
+      emptyTrash(store.user.uid, store.folders, store.notes);
+      showToast("Trash emptied");
+    }
+  });
 }
 
 export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
@@ -640,7 +811,7 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
   const container = document.getElementById("home-view");
   subscribe(renderWorkspace);
 
-  // Close open 3-dots popup or FAB menu when clicking anywhere outside them (body, topbar, margins)
+  // Close open 3-dots popup or FAB menu when clicking anywhere outside them
   document.addEventListener("click", (e) => {
     if (!openMenuKey && !fabOpen) return;
     if (
@@ -653,10 +824,15 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
     closeHomeMenus();
   });
 
-  // Escape key closes open popups or modals on laptop
+  // Escape key closes open popups or triggers active modal's cancel handler cleanly
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     closeHomeMenus();
+    const cancelBtn = document.querySelector("#modal-root #modal-cancel-btn");
+    if (cancelBtn) {
+      cancelBtn.click();
+      return;
+    }
     const modalRoot = document.getElementById("modal-root");
     if (modalRoot && modalRoot.innerHTML !== "") {
       modalRoot.innerHTML = "";
@@ -672,6 +848,15 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
   container.addEventListener("click", async (e) => {
     const target = e.target;
 
+    if (target.closest("#toggle-sort-btn")) {
+      openMenuKey = null;
+      fabOpen = false;
+      sortMode = sortMode === "recent" ? "name" : "recent";
+      localStorage.setItem(SORT_STORAGE_KEY, sortMode);
+      renderWorkspace();
+      return;
+    }
+
     if (target.closest("#toggle-view-btn")) {
       openMenuKey = null;
       fabOpen = false;
@@ -683,6 +868,13 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
       openMenuKey = null;
       fabOpen = false;
       triggerTrashToggle();
+      return;
+    }
+
+    if (target.closest("#empty-trash-btn")) {
+      openMenuKey = null;
+      fabOpen = false;
+      handleEmptyTrash();
       return;
     }
 
@@ -718,7 +910,7 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
         label: "Folder name",
         placeholder: "e.g. Work, Personal, Ideas",
         submitText: "Create",
-        onSubmit: (name) => createFolder(store.user.uid, name, store.currentFolderId)
+        onSubmit: (name) => fireWrite(createFolder(store.user.uid, name, store.currentFolderId))
       });
       return;
     }
@@ -765,7 +957,6 @@ export function initHomeView({ onOpenNote, onNavigateFolder, onToggleTrash }) {
       return;
     }
 
-    // If a popup menu is open, clicking any card or area closes it first instead of opening the item
     if (openMenuKey || fabOpen) {
       closeHomeMenus();
       return;

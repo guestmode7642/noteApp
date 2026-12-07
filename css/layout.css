@@ -78,4 +78,10 @@
   .user-greeting {
     display: none;
   }
+  body.editor-open .topbar {
+    display: none;
+  }
+  body.editor-open .workspace-container {
+    padding: 0 0 env(safe-area-inset-bottom, 0px);
+  }
 }

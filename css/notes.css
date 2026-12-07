@@ -84,9 +84,10 @@
 /* Trash Banner */
 .trash-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 12px 16px;
   margin-bottom: 18px;
   border-radius: 10px;
@@ -94,6 +95,15 @@
   border: 1px solid var(--warning-border);
   color: var(--warning-text);
   font-size: 0.9rem;
+}
+
+.danger-pill {
+  color: var(--danger-text);
+  border-color: var(--danger-text);
+}
+
+.danger-pill:hover {
+  background: var(--danger-bg);
 }
 
 /* Section Headers */
@@ -140,6 +150,14 @@
 .item-card:hover {
   border-color: var(--border-strong);
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+.item-card.menu-open {
+  z-index: 45;
+}
+
+.item-card.is-trash-card {
+  cursor: default;
 }
 
 .items-container.list .item-card {
@@ -225,6 +243,13 @@
   color: var(--primary);
 }
 
+.badge-tag.folder-loc {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Card 3-dots Action Menu */
 .menu-btn {
   background: transparent;
@@ -250,16 +275,21 @@
   position: absolute;
   top: 40px;
   right: 10px;
-  z-index: 30;
+  z-index: 46;
   min-width: 155px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.card-dropdown.drop-up {
+  top: auto;
+  bottom: 40px;
 }
 
 .dropdown-item {
@@ -308,7 +338,7 @@
 .fab-wrapper {
   position: fixed;
   right: 22px;
-  bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   z-index: 40;
   display: flex;
   flex-direction: column;

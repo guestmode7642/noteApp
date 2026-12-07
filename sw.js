@@ -1,4 +1,5 @@
-const CACHE_NAME = "notevault-v22";
+const CACHE_NAME = "notevault-v24";
+const FIREBASE_SDK_CACHE = "notevault-firebase-13.4.0";
 
 const APP_SHELL_FILES = [
   "./",
@@ -25,19 +26,35 @@ const APP_SHELL_FILES = [
   "./icons/icon-512.png"
 ];
 
+const FIREBASE_SDK_URLS = [
+  "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js",
+  "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js",
+  "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js"
+];
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_FILES))
+    Promise.all([
+      caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_FILES)),
+      caches.open(FIREBASE_SDK_CACHE).then((cache) =>
+        Promise.allSettled(
+          FIREBASE_SDK_URLS.map((url) =>
+            cache.match(url).then((hit) => (hit ? hit : cache.add(url)))
+          )
+        )
+      )
+    ])
   );
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
+  const keep = new Set([CACHE_NAME, FIREBASE_SDK_CACHE]);
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => !keep.has(key))
           .map((oldKey) => caches.delete(oldKey))
       )
     )
@@ -56,22 +73,23 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache Firebase Web SDK modules from gstatic.com so imports work 100% offline
+  // Keep Firebase Web SDK modules in their own persistent cache so app bumps never break offline boot
   if (
     url.origin === "https://www.gstatic.com" &&
     url.pathname.startsWith("/firebasejs/")
   ) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        });
-      })
+      caches.open(FIREBASE_SDK_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res.ok) {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        })
+      )
     );
     return;
   }

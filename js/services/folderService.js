@@ -1,7 +1,7 @@
 import {
   collection,
   doc,
-  addDoc,
+  setDoc,
   updateDoc,
   onSnapshot,
   serverTimestamp,
@@ -17,30 +17,41 @@ function folderDoc(uid, folderId) {
   return doc(db, "users", uid, "folders", folderId);
 }
 
-export function subscribeToFolders(uid, onData) {
-  return onSnapshot(foldersCol(uid), (snapshot) => {
-    const folders = snapshot.docs.map((d) => ({
-      id: d.id,
-      ...d.data()
-    }));
-    folders.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-    onData(folders);
-  });
+export function subscribeToFolders(uid, onData, onError) {
+  return onSnapshot(
+    foldersCol(uid),
+    (snapshot) => {
+      const folders = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
+      }));
+      folders.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      onData(folders);
+    },
+    (err) => {
+      console.error("Folders listener error:", err);
+      if (onError) onError(err);
+    }
+  );
 }
 
-export async function createFolder(uid, name, parentId = null) {
+export function createFolder(uid, name, parentId = null) {
   const now = Date.now();
-  return addDoc(foldersCol(uid), {
-    name: name.trim(),
+  const newRef = doc(foldersCol(uid));
+
+  setDoc(newRef, {
+    name: name.trim() || "Untitled folder",
     parentId,
     isPinned: false,
     isTrashed: false,
     trashedAt: null,
-    lockHash: null, // Ready for Phase 3 PIN locks
+    lockHash: null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     updatedAtMs: now
-  });
+  }).catch((err) => console.error("Folder sync error:", err));
+
+  return Promise.resolve(newRef);
 }
 
 export async function renameFolder(uid, folderId, newName) {
@@ -120,16 +131,50 @@ export async function permanentlyDeleteFolder(uid, folderId, allFolders, allNote
     refsToDelete.push(doc(db, "users", uid, "notes", n.id));
   });
 
+  commitDeletesInChunks(refsToDelete);
+}
+
+export function emptyTrash(uid, allFolders, allNotes) {
+  const folderIdsToDelete = new Set();
+  const queue = [];
+
+  for (const f of allFolders) {
+    if (f.isTrashed && !folderIdsToDelete.has(f.id)) {
+      folderIdsToDelete.add(f.id);
+      queue.push(f.id);
+    }
+  }
+
+  while (queue.length > 0) {
+    const id = queue.shift();
+    for (const f of allFolders) {
+      if (f.parentId === id && !folderIdsToDelete.has(f.id)) {
+        folderIdsToDelete.add(f.id);
+        queue.push(f.id);
+      }
+    }
+  }
+
+  const refsToDelete = [];
+  folderIdsToDelete.forEach((id) => {
+    refsToDelete.push(doc(db, "users", uid, "folders", id));
+  });
+
+  for (const n of allNotes) {
+    if (n.isTrashed || (n.folderId && folderIdsToDelete.has(n.folderId))) {
+      refsToDelete.push(doc(db, "users", uid, "notes", n.id));
+    }
+  }
+
+  commitDeletesInChunks(refsToDelete);
+}
+
+function commitDeletesInChunks(refsToDelete) {
   const BATCH_LIMIT = 450;
   for (let i = 0; i < refsToDelete.length; i += BATCH_LIMIT) {
     const batch = writeBatch(db);
     refsToDelete.slice(i, i + BATCH_LIMIT).forEach((ref) => batch.delete(ref));
-    const commitPromise = batch.commit();
-    if (!navigator.onLine) {
-      commitPromise.catch((err) => console.error("Offline delete sync error:", err));
-    } else {
-      await commitPromise;
-    }
+    batch.commit().catch((err) => console.error("Delete sync error:", err));
   }
 }
 

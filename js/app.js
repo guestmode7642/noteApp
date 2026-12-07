@@ -5,16 +5,18 @@ import { initPwa } from "./services/pwaService.js";
 import { initTheme } from "./services/themeService.js";
 import {
   store,
+  subscribe,
   setUser,
   setFolders,
   setNotes,
   setCurrentFolder,
   setTrashMode,
   getBlockingLock,
+  lockAllItems,
   resetStore
 } from "./state/store.js";
 import { initAuthView } from "./ui/authView.js";
-import { initHomeView, closeHomeMenus } from "./ui/homeView.js";
+import { initHomeView, closeHomeMenus, renderHomeIfNeeded, showToast } from "./ui/homeView.js";
 import { initEditorView, openNoteInEditor, closeEditor } from "./ui/editorView.js";
 import { openUnlockModal } from "./ui/lockModal.js";
 
@@ -25,6 +27,7 @@ const homeView = document.getElementById("home-view");
 const editorView = document.getElementById("editor-view");
 const userGreeting = document.getElementById("user-greeting");
 const logoutBtn = document.getElementById("logout-btn");
+const lockAllBtn = document.getElementById("lock-all-btn");
 const syncBadge = document.getElementById("sync-badge");
 
 let unsubFolders = null;
@@ -32,6 +35,7 @@ let unsubNotes = null;
 let pendingInitialRoute = null;
 let foldersReady = false;
 let notesReady = false;
+let popstateToken = 0;
 
 function detachDataListeners() {
   if (unsubFolders) { unsubFolders(); unsubFolders = null; }
@@ -41,6 +45,7 @@ function detachDataListeners() {
 function showHomeScreen() {
   editorView.classList.add("hidden");
   homeView.classList.remove("hidden");
+  renderHomeIfNeeded();
 }
 
 function showEditorScreen(note) {
@@ -101,7 +106,7 @@ function pushNavState(state) {
   history.pushState({ ...state, depth: nextDepth }, "", buildRouteHash(state));
 }
 
-function unlockChainAndRun(item, isFolder, onUnlockedAll) {
+function unlockChainAndRun(item, isFolder, onUnlockedAll, onCancel) {
   const blocking = getBlockingLock(item, isFolder);
   if (!blocking) {
     onUnlockedAll();
@@ -110,7 +115,8 @@ function unlockChainAndRun(item, isFolder, onUnlockedAll) {
   openUnlockModal({
     item: blocking.item,
     type: blocking.type,
-    onUnlocked: () => unlockChainAndRun(item, isFolder, onUnlockedAll)
+    onUnlocked: () => unlockChainAndRun(item, isFolder, onUnlockedAll, onCancel),
+    onCancel
   });
 }
 
@@ -150,7 +156,11 @@ function tryRestoreInitialRoute() {
       if (getBlockingLock(note, false)) {
         showHomeScreen();
         setCurrentFolder(null);
-        unlockChainAndRun(note, false, openRestoredNote);
+        unlockChainAndRun(note, false, openRestoredNote, () => {
+          showHomeScreen();
+          setCurrentFolder(null);
+          resetNavHistory();
+        });
       } else {
         openRestoredNote();
       }
@@ -185,7 +195,11 @@ function tryRestoreInitialRoute() {
       if (getBlockingLock(folder, true)) {
         showHomeScreen();
         setCurrentFolder(null);
-        unlockChainAndRun(folder, true, openRestoredFolder);
+        unlockChainAndRun(folder, true, openRestoredFolder, () => {
+          showHomeScreen();
+          setCurrentFolder(null);
+          resetNavHistory();
+        });
       } else {
         openRestoredFolder();
       }
@@ -243,8 +257,10 @@ function handleEditorCloseButton() {
   }
 }
 
-// Handles Android/iPhone back swipe & browser Back/Forward buttons
+// Handles Android/iPhone back swipe & browser Back/Forward buttons cleanly without races
 window.addEventListener("popstate", async (event) => {
+  const myToken = ++popstateToken;
+
   const modalRoot = document.getElementById("modal-root");
   if (modalRoot) modalRoot.innerHTML = "";
   closeHomeMenus();
@@ -256,6 +272,7 @@ window.addEventListener("popstate", async (event) => {
 
   if (editorIsOpen && state.view !== "editor") {
     await closeEditor({ notify: false });
+    if (myToken !== popstateToken) return;
   }
 
   if (state.view === "editor" && state.noteId) {
@@ -266,6 +283,7 @@ window.addEventListener("popstate", async (event) => {
     }
     showHomeScreen();
     setCurrentFolder(null);
+    replaceNavState({ view: "home", folderId: null, noteId: null });
     return;
   }
 
@@ -281,9 +299,49 @@ window.addEventListener("popstate", async (event) => {
     const folder = store.folders.find((f) => f.id === targetFolderId && !f.isTrashed);
     if (!folder || getBlockingLock(folder, true)) {
       targetFolderId = null;
+      replaceNavState({ view: "home", folderId: null, noteId: null });
     }
   }
   setCurrentFolder(targetFolderId);
+});
+
+function updateLockAllButton() {
+  if (!lockAllBtn) return;
+  lockAllBtn.classList.toggle("hidden", store.unlockedIds.size === 0);
+}
+
+subscribe(updateLockAllButton);
+
+if (lockAllBtn) {
+  lockAllBtn.addEventListener("click", async () => {
+    lockAllItems();
+    const editorIsOpen = !editorView.classList.contains("hidden");
+    if (editorIsOpen) {
+      const hash = window.location.hash || "";
+      const noteId = hash.startsWith("#note=") ? decodeURIComponent(hash.slice(6)) : null;
+      const openNote = noteId ? store.notes.find((n) => n.id === noteId) : null;
+      if (openNote && getBlockingLock(openNote, false)) {
+        await closeEditor({ notify: false });
+        showHomeScreen();
+        setCurrentFolder(null);
+        replaceNavState({ view: "home", folderId: null, noteId: null });
+      }
+    } else if (store.currentFolderId) {
+      const activeFolder = store.folders.find((f) => f.id === store.currentFolderId);
+      if (activeFolder && getBlockingLock(activeFolder, true)) {
+        setCurrentFolder(null);
+        replaceNavState({ view: "home", folderId: null, noteId: null });
+      }
+    }
+    showToast("All locked items re-locked");
+  });
+}
+
+window.addEventListener("nv:profile-updated", (e) => {
+  const name = e.detail?.displayName;
+  if (name && userGreeting) {
+    userGreeting.textContent = `Hi, ${name}`;
+  }
 });
 
 function updateNetworkBadge() {
@@ -347,17 +405,36 @@ onUserChanged((user) => {
     foldersReady = false;
     notesReady = false;
 
-    setUser(user);
-    unsubFolders = subscribeToFolders(user.uid, (folders) => {
-      setFolders(folders);
+    let showedSyncError = false;
+    const handleBootError = () => {
       foldersReady = true;
-      tryRestoreInitialRoute();
-    });
-    unsubNotes = subscribeToNotes(user.uid, (notes) => {
-      setNotes(notes);
       notesReady = true;
       tryRestoreInitialRoute();
-    });
+      if (!showedSyncError) {
+        showedSyncError = true;
+        showToast("Could not sync from cloud — check your connection or permissions.", true);
+      }
+    };
+
+    setUser(user);
+    unsubFolders = subscribeToFolders(
+      user.uid,
+      (folders) => {
+        setFolders(folders);
+        foldersReady = true;
+        tryRestoreInitialRoute();
+      },
+      handleBootError
+    );
+    unsubNotes = subscribeToNotes(
+      user.uid,
+      (notes) => {
+        setNotes(notes);
+        notesReady = true;
+        tryRestoreInitialRoute();
+      },
+      handleBootError
+    );
   } else {
     pendingInitialRoute = null;
     loadingScreen.classList.add("hidden");

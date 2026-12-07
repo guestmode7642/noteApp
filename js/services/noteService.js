@@ -17,15 +17,22 @@ function noteDoc(uid, noteId) {
   return doc(db, "users", uid, "notes", noteId);
 }
 
-export function subscribeToNotes(uid, onData) {
-  return onSnapshot(notesCol(uid), (snapshot) => {
-    const notes = snapshot.docs.map((d) => ({
-      id: d.id,
-      ...d.data()
-    }));
-    notes.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-    onData(notes);
-  });
+export function subscribeToNotes(uid, onData, onError) {
+  return onSnapshot(
+    notesCol(uid),
+    (snapshot) => {
+      const notes = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
+      }));
+      notes.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+      onData(notes);
+    },
+    (err) => {
+      console.error("Notes listener error:", err);
+      if (onError) onError(err);
+    }
+  );
 }
 
 export function createNote(uid, title, folderId = null) {
