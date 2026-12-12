@@ -29,7 +29,7 @@ export function setFolders(folders) {
   store.folders = folders;
   if (store.currentFolderId) {
     const active = folders.find((f) => f.id === store.currentFolderId);
-    if (!active || active.isTrashed) {
+    if (!active || isEffectivelyTrashed(active, true)) {
       store.currentFolderId = null;
     }
   }

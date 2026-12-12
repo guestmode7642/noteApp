@@ -11,6 +11,7 @@ import {
   setNotes,
   setCurrentFolder,
   setTrashMode,
+  isEffectivelyTrashed,
   getBlockingLock,
   lockAllItems,
   resetStore
@@ -136,7 +137,7 @@ function tryRestoreInitialRoute() {
   const depth = history.state?.depth ?? 0;
 
   if (route.view === "editor" && route.noteId) {
-    const note = store.notes.find((n) => n.id === route.noteId && !n.isTrashed);
+    const note = store.notes.find((n) => n.id === route.noteId && !isEffectivelyTrashed(n, false));
     if (note) {
       const parentFolder = note.folderId
         ? store.folders.find((f) => f.id === note.folderId && !f.isTrashed)
@@ -180,7 +181,7 @@ function tryRestoreInitialRoute() {
   }
 
   if (route.folderId) {
-    const folder = store.folders.find((f) => f.id === route.folderId && !f.isTrashed);
+    const folder = store.folders.find((f) => f.id === route.folderId && !isEffectivelyTrashed(f, true));
     if (folder) {
       const openRestoredFolder = () => {
         showHomeScreen();
@@ -276,7 +277,7 @@ window.addEventListener("popstate", async (event) => {
   }
 
   if (state.view === "editor" && state.noteId) {
-    const note = store.notes.find((n) => n.id === state.noteId && !n.isTrashed);
+    const note = store.notes.find((n) => n.id === state.noteId && !isEffectivelyTrashed(n, false));
     if (note && !getBlockingLock(note, false)) {
       showEditorScreen(note);
       return;
@@ -296,7 +297,7 @@ window.addEventListener("popstate", async (event) => {
 
   let targetFolderId = state.folderId || null;
   if (targetFolderId) {
-    const folder = store.folders.find((f) => f.id === targetFolderId && !f.isTrashed);
+    const folder = store.folders.find((f) => f.id === targetFolderId && !isEffectivelyTrashed(f, true));
     if (!folder || getBlockingLock(folder, true)) {
       targetFolderId = null;
       replaceNavState({ view: "home", folderId: null, noteId: null });

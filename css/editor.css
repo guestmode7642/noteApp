@@ -313,6 +313,24 @@
   margin: 8px 0;
 }
 
+.editor-body ul ul {
+  list-style-type: circle;
+  margin: 4px 0;
+}
+
+.editor-body ul ul ul {
+  list-style-type: square;
+}
+
+.editor-body ol ol {
+  list-style-type: lower-alpha;
+  margin: 4px 0;
+}
+
+.editor-body ol ol ol {
+  list-style-type: lower-roman;
+}
+
 .editor-body hr {
   border: none;
   border-top: 2px solid var(--border-strong);
@@ -346,6 +364,20 @@
 .checklist-item.checked .checklist-text {
   text-decoration: line-through;
   color: var(--text-muted);
+}
+
+.checklist-item[data-indent="1"] { margin-left: 24px; }
+.checklist-item[data-indent="2"] { margin-left: 48px; }
+.checklist-item[data-indent="3"] { margin-left: 72px; }
+.checklist-item[data-indent="4"] { margin-left: 96px; }
+
+.editor-footer-stats {
+  padding: 8px 20px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
 }
 
 /* Read Mode clean layout */
@@ -546,10 +578,17 @@
   .editor-body {
     padding: 14px 14px 80px;
   }
-  .editor-body:empty::before,
+.editor-body:empty::before,
   .editor-body.is-empty::before {
     top: 14px;
     left: 14px;
     right: 14px;
+  }
+  .checklist-item[data-indent="1"] { margin-left: 18px; }
+  .checklist-item[data-indent="2"] { margin-left: 36px; }
+  .checklist-item[data-indent="3"] { margin-left: 54px; }
+  .checklist-item[data-indent="4"] { margin-left: 72px; }
+  .editor-footer-stats {
+    padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px));
   }
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "notevault-v24";
+const CACHE_NAME = "notevault-v25";
 const FIREBASE_SDK_CACHE = "notevault-firebase-13.4.0";
 
 const APP_SHELL_FILES = [
@@ -12,6 +12,11 @@ const APP_SHELL_FILES = [
   "./css/editor.css",
   "./js/app.js",
   "./js/config/firebase.js",
+  "./js/editor/domModel.js",
+  "./js/editor/inlineEngine.js",
+  "./js/editor/clipboardEngine.js",
+  "./js/editor/blockEngine.js",
+  "./js/editor/historyEngine.js",
   "./js/services/authService.js",
   "./js/services/folderService.js",
   "./js/services/noteService.js",

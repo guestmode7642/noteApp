@@ -118,7 +118,7 @@ export function openResetLockModal({ item, type, onResetDone, onCancel }) {
     try {
       await verifyAccountPassword(input.value);
       saveLockHash(type, item.id, null);
-      unlockItem(item.id);
+      lockItem(item.id);
       close();
       if (onResetDone) onResetDone();
     } catch (err) {
@@ -343,7 +343,7 @@ export function openManageLockModal({ item, type, onChanged }) {
         return;
       }
       saveLockHash(type, item.id, null);
-      unlockItem(item.id);
+      lockItem(item.id);
       close();
       if (onChanged) onChanged();
     } catch (err) {
@@ -373,7 +373,7 @@ export function openManageLockModal({ item, type, onChanged }) {
       const newPin = replaceInput.value;
       if (!newPin) {
         saveLockHash(type, item.id, null);
-        unlockItem(item.id);
+        lockItem(item.id);
         close();
         if (onChanged) onChanged();
         return;

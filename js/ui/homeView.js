@@ -695,11 +695,13 @@ async function handleAction(action, type, id) {
   }
 
   if (action === "restore") {
-    if (type === "folder") {
-      fireWrite(restoreFolder(uid, id, store.folders), "Folder restored");
-    } else {
-      fireWrite(restoreNote(uid, id, store.folders, item.folderId), "Note restored");
-    }
+    runWithUnlockCheck(item, type, () => {
+      if (type === "folder") {
+        fireWrite(restoreFolder(uid, id, store.folders), "Folder restored");
+      } else {
+        fireWrite(restoreNote(uid, id, store.folders, item.folderId), "Note restored");
+      }
+    });
     return;
   }
 
@@ -719,18 +721,34 @@ async function handleAction(action, type, id) {
           submitText: "Save",
           onSubmit: (newName) => fireWrite(renameFolder(uid, id, newName), "Folder renamed")
         });
-      } else if (action === "move") {
+        } else if (action === "move") {
         const excludeIds = getDescendantFolderIds(id);
         excludeIds.add(id);
         openMoveModal({
           itemTitle: item.name,
           currentParentId: item.parentId,
           excludeIds,
-          onConfirm: (targetId) => fireWrite(moveFolder(uid, id, targetId), "Folder moved")
+          onConfirm: (targetId) => {
+            if ((targetId || null) === (item.parentId || null)) return;
+            fireWrite(moveFolder(uid, id, targetId), "Folder moved");
+          }
         });
       } else if (action === "trash") {
         fireWrite(trashFolder(uid, id), "Moved to Trash");
       } else if (action === "delete-forever") {
+        const descendantIds = getDescendantFolderIds(id);
+        const hasLockedChild =
+          store.folders.some((f) => descendantIds.has(f.id) && f.lockHash && !store.unlockedIds.has(f.id)) ||
+          store.notes.some(
+            (n) =>
+              (n.folderId === id || descendantIds.has(n.folderId)) &&
+              n.lockHash &&
+              !store.unlockedIds.has(n.id)
+          );
+        if (hasLockedChild) {
+          showToast("This folder contains locked items — unlock them before deleting forever.", true);
+          return;
+        }
         openConfirmModal({
           title: "Delete folder permanently?",
           message: `"${item.name}" and everything inside it will be erased forever.`,
@@ -756,12 +774,15 @@ async function handleAction(action, type, id) {
           submitText: "Save",
           onSubmit: (newTitle) => fireWrite(renameNote(uid, id, newTitle), "Note renamed")
         });
-      } else if (action === "move") {
+        } else if (action === "move") {
         openMoveModal({
           itemTitle: item.title,
           currentParentId: item.folderId,
           excludeIds: new Set(),
-          onConfirm: (targetId) => fireWrite(moveNote(uid, id, targetId), "Note moved")
+          onConfirm: (targetId) => {
+            if ((targetId || null) === (item.folderId || null)) return;
+            fireWrite(moveNote(uid, id, targetId), "Note moved");
+          }
         });
       } else if (action === "trash") {
         fireWrite(trashNote(uid, id), "Moved to Trash");
