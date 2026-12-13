@@ -550,7 +550,8 @@
     padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
     border-radius: 0;
   }
-  .editor-header .btn-label {
+  .editor-header .btn-label,
+  .editor-header .btn-icon-desktop {
     display: none;
   }
   .editor-header .btn-pill {

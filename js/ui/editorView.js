@@ -60,10 +60,12 @@ import {
 } from "../editor/blockEngine.js";
 import { createHistoryManager } from "../editor/historyEngine.js";
 
+const DRAFT_PREFIX = "nv_draft_";
+
 let currentNoteId = null;
 let currentNoteFontSize = DEFAULT_FONT_SIZE;
 let isEditMode = false;
-let dirtyCheckTimer = null;
+let draftTimer = null;
 let saveStatusFallbackTimer = null;
 let isDirty = false;
 let savedRange = null;
@@ -105,6 +107,80 @@ const history = createHistoryManager({
 // Exposed for safe PWA SW updates (never reloads mid-edit)
 window.__nvHasUnsavedEdits = () => Boolean(currentNoteId && isDirty);
 
+/* ---------- Local Auto-Draft Storage (Survives Mobile App Switching) ---------- */
+
+function getDraftKey(uid, noteId) {
+  if (!uid || !noteId) return null;
+  return `${DRAFT_PREFIX}${uid}_${noteId}`;
+}
+
+function loadLocalDraft(uid, noteId) {
+  const key = getDraftKey(uid, noteId);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.contentHtml !== "string") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalDraft(uid, noteId, payload) {
+  const key = getDraftKey(uid, noteId);
+  if (!key) return false;
+  try {
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        title: payload.title,
+        contentHtml: payload.contentHtml,
+        fontSize: payload.fontSize,
+        updatedAt: Date.now()
+      })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearLocalDraft(uid, noteId) {
+  const key = getDraftKey(uid, noteId);
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearAllLocalDrafts() {
+  try {
+    const toRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(DRAFT_PREFIX)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearLockedLocalDrafts(uid, notes = []) {
+  if (!uid) return;
+  notes.forEach((n) => {
+    if (n.lockHash) {
+      clearLocalDraft(uid, n.id);
+    }
+  });
+}
+
+/* ---------- Core Helpers ---------- */
+
 function setKeydownGuard(kind) {
   keydownHandledGuard = kind;
   if (keydownGuardTimer) clearTimeout(keydownGuardTimer);
@@ -133,45 +209,99 @@ function buildContentSignature(title, fontSize, contentHtml) {
   return `${(title || "Untitled note").trim()}|${clampFontSize(fontSize)}|${contentHtml || ""}`;
 }
 
+function buildSignatureFromRawNote(note) {
+  const temp = document.createElement("div");
+  temp.innerHTML = note.contentHtml || "";
+  normalizeEditorDom(temp, { isEditMode: false, preserveSelection: false });
+  temp.querySelectorAll(".explanation-block").forEach((block) => {
+    block.classList.add("is-collapsed");
+    block.setAttribute("data-collapsed", "true");
+    const icon = block.querySelector(".explanation-toggle-icon");
+    if (icon) icon.textContent = "▸";
+    const label = block.querySelector(".explanation-label");
+    if (label) {
+      const cleaned = (label.textContent || "").replace(/\u200B/g, "").replace(/\s+/g, " ").trim();
+      label.textContent = cleaned || "Explanation";
+      label.setAttribute("contenteditable", "false");
+    }
+    const expBody = block.querySelector(".explanation-body");
+    if (expBody) {
+      expBody.setAttribute("contenteditable", "false");
+      expBody.classList.remove("is-empty");
+    }
+  });
+  const normalizedHtml = sanitizeHtmlForSave(temp.innerHTML);
+  return buildContentSignature(note.title, note.fontSize, normalizedHtml);
+}
+
 function setSaveStatus(text) {
   const el = document.getElementById("editor-save-status");
   if (el) el.textContent = text;
 }
 
-function captureCurrentPayloadSignature() {
-  const titleEl = document.getElementById("editor-title");
-  const bodyEl = document.getElementById("editor-body");
-  if (!titleEl || !bodyEl) return savedContentSignature;
-  const payload = buildSavePayload(titleEl, bodyEl);
-  return buildContentSignature(payload.title, payload.fontSize, payload.contentHtml);
+function updateSaveButtonUI() {
+  const saveBtn = document.getElementById("editor-save-btn");
+  if (!saveBtn) return;
+
+  saveBtn.classList.toggle("hidden", !isEditMode);
+  if (!isEditMode) return;
+
+  saveBtn.disabled = !isDirty;
+  saveBtn.className = `btn ${isDirty ? "btn-primary" : "btn-ghost"} btn-pill`;
+  saveBtn.title = isDirty ? "Save changes & keep editing (Ctrl+S)" : "All changes saved";
 }
 
-function syncDirtyStateNow() {
-  if (dirtyCheckTimer) {
-    clearTimeout(dirtyCheckTimer);
-    dirtyCheckTimer = null;
+function captureCurrentPayload() {
+  const titleEl = document.getElementById("editor-title");
+  const bodyEl = document.getElementById("editor-body");
+  if (!titleEl || !bodyEl) return null;
+  return buildSavePayload(titleEl, bodyEl);
+}
+
+function syncDraftAndDirtyNow() {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
   }
   if (!currentNoteId || !isEditMode) return false;
 
-  const currentSig = captureCurrentPayloadSignature();
+  const payload = captureCurrentPayload();
+  if (!payload) return false;
+
+  const currentSig = buildContentSignature(payload.title, payload.fontSize, payload.contentHtml);
   isDirty = currentSig !== savedContentSignature;
-  setSaveStatus(isDirty ? "Unsaved" : "Saved");
+
+  if (isDirty) {
+    const wrote = writeLocalDraft(store.user?.uid, currentNoteId, payload);
+    setSaveStatus(wrote ? "Draft saved" : "Unsaved");
+  } else {
+    clearLocalDraft(store.user?.uid, currentNoteId);
+    setSaveStatus("Saved");
+  }
+
+  updateSaveButtonUI();
   return isDirty;
 }
 
 function markDirty() {
   if (!isEditMode) return;
   isDirty = true;
-  setSaveStatus("Unsaved");
-  if (dirtyCheckTimer) clearTimeout(dirtyCheckTimer);
-  dirtyCheckTimer = setTimeout(() => {
-    syncDirtyStateNow();
-  }, 250);
+  setSaveStatus("Unsaved...");
+  updateSaveButtonUI();
+
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    syncDraftAndDirtyNow();
+  }, 500);
 }
 
-function hasUnsavedChanges() {
+export function hasUnsavedEditorChanges() {
   if (!currentNoteId || !isEditMode) return false;
-  return syncDirtyStateNow();
+  return syncDraftAndDirtyNow();
+}
+
+export function getActiveEditorNoteId() {
+  return currentNoteId;
 }
 
 function saveSelection() {
@@ -357,23 +487,26 @@ function handleToggleInline(cmd) {
   if (isRangeOp) markDirty();
 }
 
-/* ---------- Unsaved Changes Confirmation Modal ---------- */
+/* ---------- Unsaved Changes Confirmation Modal (Back + Swipe Back) ---------- */
 
-function openUnsavedChangesModal({ onDiscard, onSaveAndLeave }) {
+export function promptUnsavedChanges({ onDiscard, onSaveAndLeave }) {
   const modalRoot = document.getElementById("modal-root");
   if (!modalRoot) {
     onDiscard?.();
     return;
   }
 
+  // Avoid flickering if user swipes back twice while prompt is already visible
+  if (document.getElementById("unsaved-changes-modal")) return;
+
   modalRoot.innerHTML = `
     <div class="modal-backdrop" id="active-modal">
-      <div class="modal-card">
+      <div class="modal-card" id="unsaved-changes-modal">
         <h3>Unsaved changes</h3>
-        <p class="muted">You have unsaved edits in this note. Leave without saving?</p>
+        <p class="muted">Your edits are backed up as a draft on this device, but not saved to the note yet.</p>
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" id="modal-cancel-btn">Keep editing</button>
-          <button type="button" class="btn btn-ghost" id="modal-discard-btn" style="color: var(--danger-text);">Discard</button>
+          <button type="button" class="btn btn-ghost" id="modal-discard-btn" style="color: var(--danger-text);">Don't save</button>
           <button type="button" class="btn btn-primary" id="modal-save-leave-btn">Save &amp; leave</button>
         </div>
       </div>
@@ -429,9 +562,9 @@ function buildSavePayload(titleEl, bodyEl) {
 
 function persistNoteNow() {
   if (!currentNoteId || !store.user) return;
-  if (dirtyCheckTimer) {
-    clearTimeout(dirtyCheckTimer);
-    dirtyCheckTimer = null;
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
   }
   if (saveStatusFallbackTimer) {
     clearTimeout(saveStatusFallbackTimer);
@@ -443,13 +576,16 @@ function persistNoteNow() {
   if (!titleEl || !bodyEl) return;
 
   const noteId = currentNoteId;
+  const uid = store.user.uid;
   const payload = buildSavePayload(titleEl, bodyEl);
   const sig = buildContentSignature(payload.title, payload.fontSize, payload.contentHtml);
   lastLocalSaveSignature = sig;
   savedContentSignature = sig;
   isDirty = false;
+  clearLocalDraft(uid, noteId);
+  updateSaveButtonUI();
 
-  const writePromise = updateNoteContent(store.user.uid, noteId, payload);
+  const writePromise = updateNoteContent(uid, noteId, payload);
 
   if (!navigator.onLine) {
     setSaveStatus("Saved offline");
@@ -492,6 +628,7 @@ function syncRemoteNoteIfSafe() {
   // If the note was deleted or trashed on another device while open, exit cleanly
   if (!note || isEffectivelyTrashed(note, false)) {
     if (currentNoteId) {
+      clearLocalDraft(store.user?.uid, currentNoteId);
       teardownEditorState();
       showToast("This note was moved to Trash or deleted.");
       if (onCloseCallback) onCloseCallback();
@@ -527,7 +664,14 @@ function syncRemoteNoteIfSafe() {
   normalizeEditorDom(bodyEl, { isEditMode, preserveSelection: false });
   syncExplanationBlocks(bodyEl, !isEditMode, isEditMode);
   lastLocalSaveSignature = remoteSig;
-  savedContentSignature = captureCurrentPayloadSignature();
+  const freshPayload = captureCurrentPayload();
+  if (freshPayload) {
+    savedContentSignature = buildContentSignature(
+      freshPayload.title,
+      freshPayload.fontSize,
+      freshPayload.contentHtml
+    );
+  }
   history.reset();
   updateNoteStats();
 }
@@ -583,16 +727,25 @@ function applyEditModeUI(focusBody = false) {
     syncExplanationBlocks(bodyEl, true, false);
   } else {
     normalizeEditorDom(bodyEl, { isEditMode: true, preserveSelection: false });
-    savedContentSignature = captureCurrentPayloadSignature();
+    if (!isDirty) {
+      const payload = captureCurrentPayload();
+      if (payload) {
+        savedContentSignature = buildContentSignature(
+          payload.title,
+          payload.fontSize,
+          payload.contentHtml
+        );
+      }
+    }
     if (!history.hasEntries()) {
       history.reset();
     }
   }
 
   if (isEditMode) {
-    modeBtn.textContent = "✓ Save";
-    modeBtn.className = "btn btn-primary btn-pill";
-    modeBtn.title = "Save changes (Ctrl+S)";
+    modeBtn.innerHTML = `<span>✓</span><span class="btn-label">Done</span>`;
+    modeBtn.className = "btn btn-ghost btn-pill";
+    modeBtn.title = "Save & return to Read Mode";
     if (focusBody) {
       bodyEl.focus();
       placeCaretInside(bodyEl, true);
@@ -601,12 +754,14 @@ function applyEditModeUI(focusBody = false) {
     }
     updateToolbarIndicators();
   } else {
-    modeBtn.textContent = "✏️ Edit";
+    modeBtn.innerHTML = `<span>✏️</span><span>Edit</span>`;
     modeBtn.className = "btn btn-ghost btn-pill";
     modeBtn.title = "Edit note";
     titleEl.blur();
     bodyEl.blur();
   }
+
+  updateSaveButtonUI();
   updateNoteStats();
 }
 
@@ -652,9 +807,9 @@ function observeEditorHeaderHeight() {
 }
 
 function teardownEditorState() {
-  if (dirtyCheckTimer) {
-    clearTimeout(dirtyCheckTimer);
-    dirtyCheckTimer = null;
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
   }
   if (saveStatusFallbackTimer) {
     clearTimeout(saveStatusFallbackTimer);
@@ -685,20 +840,26 @@ function teardownEditorState() {
   if (container) container.innerHTML = "";
 }
 
-function renderEditorShell(note) {
+function renderEditorShell(note, restoredDraft = null) {
   const container = document.getElementById("editor-view");
   document.body.classList.add("editor-open");
+
+  const displayTitle = restoredDraft ? restoredDraft.title : note.title || "";
+  const displayHtml = restoredDraft ? restoredDraft.contentHtml : note.contentHtml || "";
 
   container.innerHTML = `
     <div id="editor-shell" class="editor-shell ${isEditMode ? "" : "is-read-mode"}">
       <div class="editor-header">
         <div class="editor-header-left">
           <button type="button" class="btn btn-ghost btn-pill" id="editor-back-btn" title="Back">← <span class="btn-label">Back</span></button>
-          <span id="editor-save-status" class="save-status">Saved</span>
+          <span id="editor-save-status" class="save-status">${restoredDraft ? "Draft saved" : "Saved"}</span>
         </div>
         <div class="editor-header-right">
-          <button type="button" class="btn ${isEditMode ? "btn-primary" : "btn-ghost"} btn-pill" id="editor-mode-btn">
-            ${isEditMode ? "✓ Save" : "✏️ Edit"}
+          <button type="button" class="btn btn-ghost btn-pill ${isEditMode ? "" : "hidden"}" id="editor-save-btn" title="Save changes & keep editing (Ctrl+S)" disabled>
+            <span class="btn-icon-desktop">💾</span><span>Save</span>
+          </button>
+          <button type="button" class="btn btn-ghost btn-pill" id="editor-mode-btn">
+            ${isEditMode ? `<span>✓</span><span class="btn-label">Done</span>` : `<span>✏️</span><span>Edit</span>`}
           </button>
           <button type="button" class="btn btn-ghost btn-pill ${note.isPinned ? "active" : ""}" id="editor-pin-btn" title="${note.isPinned ? "Unpin note" : "Pin note"}">
             <span>📌</span><span class="btn-label">${note.isPinned ? "Pinned" : "Pin"}</span>
@@ -717,7 +878,7 @@ function renderEditorShell(note) {
         type="text"
         class="editor-title-input"
         placeholder="Note title..."
-        value="${escapeHtml(note.title || "")}"
+        value="${escapeHtml(displayTitle)}"
       />
 
       <div class="editor-toolbar ${isEditMode ? "" : "hidden"}" id="editor-toolbar">
@@ -828,9 +989,8 @@ function renderEditorShell(note) {
 
   const bodyEl = document.getElementById("editor-body");
   applyNoteFontSize(bodyEl, currentNoteFontSize);
-  bodyEl.innerHTML = note.contentHtml || "";
+  bodyEl.innerHTML = displayHtml;
   normalizeEditorDom(bodyEl, { isEditMode, preserveSelection: false });
-  savedContentSignature = captureCurrentPayloadSignature();
   history.reset();
   renderCustomSwatches("custom-text-swatches", "text-color-divider", CUSTOM_TEXT_COLORS_KEY, "data-text-color");
   renderCustomSwatches("custom-highlight-swatches", "highlight-color-divider", CUSTOM_HIGHLIGHT_COLORS_KEY, "data-highlight-color");
@@ -839,6 +999,10 @@ function renderEditorShell(note) {
   observeEditorHeaderHeight();
   updateToolbarIndicators();
   updateNoteStats();
+
+  if (restoredDraft) {
+    showToast("Unsaved draft restored");
+  }
 }
 
 function attachEditorEvents() {
@@ -1103,7 +1267,7 @@ function attachEditorEvents() {
     }
   });
 
-  // Checkboxes: save immediately in Read Mode; wait for Save button in Edit Mode
+  // Checkboxes: save immediately in Read Mode; auto-draft & wait for Save/Done in Edit Mode
   bodyEl.addEventListener("change", (e) => {
     if (!e.target.classList.contains("checklist-box")) return;
     const box = e.target;
@@ -1290,7 +1454,7 @@ function attachEditorEvents() {
         syncActiveFormatFromSelection(bodyEl);
         updateToolbarIndicators();
         updateNoteStats();
-        syncDirtyStateNow();
+        syncDraftAndDirtyNow();
       }
       return;
     }
@@ -1302,7 +1466,7 @@ function attachEditorEvents() {
         syncActiveFormatFromSelection(bodyEl);
         updateToolbarIndicators();
         updateNoteStats();
-        syncDirtyStateNow();
+        syncDraftAndDirtyNow();
       }
       return;
     }
@@ -1505,11 +1669,25 @@ function attachEditorEvents() {
     }
   });
 
-  // Explicit Save (in Edit Mode) / Switch to Edit Mode (in Read Mode)
+  // Checkpoint Save: saves changes to note and STAYS in Edit Mode
+  document.getElementById("editor-save-btn").addEventListener("click", () => {
+    if (!isEditMode) return;
+    if (hasUnsavedEditorChanges()) {
+      persistNoteNow();
+    } else {
+      setSaveStatus("Saved");
+      updateSaveButtonUI();
+    }
+    restoreSelection();
+  });
+
+  // Done (save & switch to Read Mode) / Edit (enter Edit Mode)
   document.getElementById("editor-mode-btn").addEventListener("click", () => {
     if (isEditMode) {
-      if (hasUnsavedChanges()) {
+      if (hasUnsavedEditorChanges()) {
         persistNoteNow();
+      } else {
+        clearLocalDraft(store.user?.uid, currentNoteId);
       }
       isEditMode = false;
       applyEditModeUI(false);
@@ -1519,10 +1697,10 @@ function attachEditorEvents() {
     }
   });
 
-  // Back button: prompt if unsaved edits exist; never auto-save silently
+  // Back button: prompt if unsaved edits exist; never auto-save to Firestore silently
   document.getElementById("editor-back-btn").addEventListener("click", async () => {
-    if (hasUnsavedChanges()) {
-      openUnsavedChangesModal({
+    if (hasUnsavedEditorChanges()) {
+      promptUnsavedChanges({
         onDiscard: () => closeEditor({ notify: true, save: false }),
         onSaveAndLeave: () => closeEditor({ notify: true, save: true })
       });
@@ -1550,6 +1728,7 @@ function attachEditorEvents() {
     if (!note) return;
     const uid = store.user.uid;
     const noteId = note.id;
+    clearLocalDraft(uid, noteId);
     teardownEditorState();
     trashNote(uid, noteId).catch((err) => console.error("Trash sync error:", err));
     if (onCloseCallback) onCloseCallback();
@@ -1593,10 +1772,11 @@ export function initEditorView({ onClose }) {
 
       if (k === "s") {
         e.preventDefault();
-        if (hasUnsavedChanges()) {
+        if (hasUnsavedEditorChanges()) {
           persistNoteNow();
         } else {
           setSaveStatus("Saved");
+          updateSaveButtonUI();
         }
         return;
       }
@@ -1608,7 +1788,7 @@ export function initEditorView({ onClose }) {
           syncActiveFormatFromSelection(bodyEl);
           updateToolbarIndicators();
           updateNoteStats();
-          syncDirtyStateNow();
+          syncDraftAndDirtyNow();
         }
       } else if ((k === "z" && e.shiftKey) || k === "y") {
         e.preventDefault();
@@ -1617,7 +1797,7 @@ export function initEditorView({ onClose }) {
           syncActiveFormatFromSelection(bodyEl);
           updateToolbarIndicators();
           updateNoteStats();
-          syncDirtyStateNow();
+          syncDraftAndDirtyNow();
         }
       }
     }
@@ -1633,9 +1813,23 @@ export function initEditorView({ onClose }) {
     updateToolbarIndicators();
   });
 
-  // Warn before closing/reloading browser tab if unsaved changes exist (never auto-saves)
+  // Immediately flush local draft when switching apps/tabs on mobile so OS reloads never wipe edits
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && currentNoteId && isEditMode && isDirty) {
+      syncDraftAndDirtyNow();
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (currentNoteId && isEditMode && isDirty) {
+      syncDraftAndDirtyNow();
+    }
+  });
+
+  // Warn before closing/reloading desktop browser tab with unsaved changes
   window.addEventListener("beforeunload", (e) => {
     if (currentNoteId && isEditMode && isDirty) {
+      syncDraftAndDirtyNow();
       e.preventDefault();
       e.returnValue = "";
     }
@@ -1653,33 +1847,54 @@ export function openNoteInEditor(noteOrStub) {
     updatedAtMs: 0
   };
 
+  const baselineSig = buildSignatureFromRawNote(liveNote);
+  const draft = loadLocalDraft(store.user?.uid, liveNote.id);
+
+  let restoredDraft = null;
+  if (draft) {
+    const draftSig = buildContentSignature(draft.title, draft.fontSize, draft.contentHtml);
+    if (draftSig !== baselineSig) {
+      restoredDraft = draft;
+    } else {
+      clearLocalDraft(store.user?.uid, liveNote.id);
+    }
+  }
+
   const isEmpty =
     !(liveNote.contentHtml || "").trim() && !(liveNote.plainText || "").trim();
 
   currentNoteId = liveNote.id;
-  currentNoteFontSize = clampFontSize(liveNote.fontSize);
+  currentNoteFontSize = clampFontSize(
+    restoredDraft ? restoredDraft.fontSize : liveNote.fontSize
+  );
   lastSyncedUpdatedAtMs = liveNote.updatedAtMs || 0;
   lastLocalSaveSignature = buildContentSignature(
     liveNote.title,
-    currentNoteFontSize,
+    liveNote.fontSize,
     liveNote.contentHtml || ""
   );
-  isEditMode = isEmpty;
-  isDirty = false;
+  savedContentSignature = baselineSig;
+  isEditMode = Boolean(restoredDraft) || isEmpty;
+  isDirty = Boolean(restoredDraft);
   savedRange = null;
   activePopover = null;
   preserveFormatOnNextLine = false;
   resetActiveFormat();
-  renderEditorShell(liveNote);
+  renderEditorShell(liveNote, restoredDraft);
 }
 
 export async function closeEditor({ notify = true, save = false } = {}) {
-  const hadUnsaved = currentNoteId && isEditMode && hasUnsavedChanges();
+  const uid = store.user?.uid;
+  const noteId = currentNoteId;
+  const hadUnsaved = Boolean(noteId && isEditMode && hasUnsavedEditorChanges());
 
-  if (save && currentNoteId) {
+  if (save && noteId) {
     persistNoteNow();
-  } else if (hadUnsaved) {
-    showToast("Unsaved changes discarded");
+  } else {
+    clearLocalDraft(uid, noteId);
+    if (hadUnsaved) {
+      showToast("Unsaved changes discarded");
+    }
   }
 
   teardownEditorState();

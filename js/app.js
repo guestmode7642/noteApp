@@ -18,7 +18,16 @@ import {
 } from "./state/store.js";
 import { initAuthView } from "./ui/authView.js";
 import { initHomeView, closeHomeMenus, renderHomeIfNeeded, showToast } from "./ui/homeView.js";
-import { initEditorView, openNoteInEditor, closeEditor } from "./ui/editorView.js";
+import {
+  initEditorView,
+  openNoteInEditor,
+  closeEditor,
+  hasUnsavedEditorChanges,
+  getActiveEditorNoteId,
+  promptUnsavedChanges,
+  clearAllLocalDrafts,
+  clearLockedLocalDrafts
+} from "./ui/editorView.js";
 import { openUnlockModal } from "./ui/lockModal.js";
 
 const loadingScreen = document.getElementById("loading-screen");
@@ -261,9 +270,6 @@ function handleEditorCloseButton() {
 // Handles Android/iPhone back swipe & browser Back/Forward buttons cleanly without races
 window.addEventListener("popstate", async (event) => {
   const myToken = ++popstateToken;
-
-  const modalRoot = document.getElementById("modal-root");
-  if (modalRoot) modalRoot.innerHTML = "";
   closeHomeMenus();
 
   if (!store.user) return;
@@ -271,8 +277,34 @@ window.addEventListener("popstate", async (event) => {
   const state = event.state || getRouteFromLocation();
   const editorIsOpen = !editorView.classList.contains("hidden");
 
+  if (editorIsOpen && state.view !== "editor" && hasUnsavedEditorChanges()) {
+    const noteId = getActiveEditorNoteId();
+    const editorState = {
+      view: "editor",
+      folderId: store.currentFolderId,
+      noteId,
+      depth: (state.depth ?? 0) + 1
+    };
+    history.pushState(editorState, "", buildRouteHash(editorState));
+
+    promptUnsavedChanges({
+      onDiscard: async () => {
+        await closeEditor({ notify: false, save: false });
+        history.back();
+      },
+      onSaveAndLeave: async () => {
+        await closeEditor({ notify: false, save: true });
+        history.back();
+      }
+    });
+    return;
+  }
+
+  const modalRoot = document.getElementById("modal-root");
+  if (modalRoot) modalRoot.innerHTML = "";
+
   if (editorIsOpen && state.view !== "editor") {
-    await closeEditor({ notify: false });
+    await closeEditor({ notify: false, save: false });
     if (myToken !== popstateToken) return;
   }
 
